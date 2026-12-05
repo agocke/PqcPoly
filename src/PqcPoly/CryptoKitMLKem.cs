@@ -3,17 +3,17 @@ using System.Security.Cryptography;
 namespace PqcPoly;
 
 /// <summary>
-/// An <see cref="MLKem"/> backed by CryptoKit. CryptoKit supports ML-KEM-768 and ML-KEM-1024, with
-/// private keys held as their 64-byte seed (d || z). It can't import or export the expanded
+/// An <see cref="MLKem"/> backed by CryptoKit, for ML-KEM-1024 (the only parameter set PqcPoly
+/// supports). CryptoKit holds private keys as their 64-byte seed (d || z). It can't import or export the expanded
 /// decapsulation key, so those operations throw <see cref="PlatformNotSupportedException"/>.
 /// </summary>
 internal sealed class CryptoKitMLKem : MLKem
 {
     private readonly int _alg;
     private readonly byte[] _publicKey;
-    private readonly byte[]? _seed;
+    private readonly SecretBuffer? _seed;
 
-    private CryptoKitMLKem(MLKemAlgorithm algorithm, byte[] publicKey, byte[]? seed)
+    private CryptoKitMLKem(MLKemAlgorithm algorithm, byte[] publicKey, SecretBuffer? seed)
         : base(algorithm)
     {
         _alg = AlgorithmId(algorithm);
@@ -21,16 +21,13 @@ internal sealed class CryptoKitMLKem : MLKem
         _seed = seed;
     }
 
-    public static bool Supports(MLKemAlgorithm algorithm) =>
-        algorithm == MLKemAlgorithm.MLKem768 || algorithm == MLKemAlgorithm.MLKem1024;
-
     public static CryptoKitMLKem Generate(MLKemAlgorithm algorithm)
     {
         int alg = AlgorithmId(algorithm);
-        var seed = new byte[algorithm.PrivateSeedSizeInBytes];
+        var seed = new SecretBuffer(algorithm.PrivateSeedSizeInBytes);
         var publicKey = new byte[algorithm.EncapsulationKeySizeInBytes];
         CryptoKit.Check(
-            CryptoKit.MLKemGenerate(alg, seed, seed.Length, publicKey, publicKey.Length)
+            CryptoKit.MLKemGenerate(alg, seed.Span, seed.Span.Length, publicKey, publicKey.Length)
         );
         return new CryptoKitMLKem(algorithm, publicKey, seed);
     }
@@ -43,7 +40,7 @@ internal sealed class CryptoKitMLKem : MLKem
         CryptoKit.Check(
             CryptoKit.MLKemPublicKey(alg, seed, seed.Length, publicKey, publicKey.Length)
         );
-        return new CryptoKitMLKem(algorithm, publicKey, seed.ToArray());
+        return new CryptoKitMLKem(algorithm, publicKey, SecretBuffer.Copy(seed));
     }
 
     /// <summary>
@@ -84,43 +81,41 @@ internal sealed class CryptoKitMLKem : MLKem
     }
 
     /// <summary>
-    /// Imports a PKCS#8 key. CryptoKit needs the seed. When the key also carries the expanded form,
-    /// the encapsulation key and z inside it must match the seed.
+    /// Imports the private key from a PKCS#8 key. CryptoKit needs the seed. When the key also
+    /// carries the expanded form, the encapsulation key and z inside it must match the seed.
     /// </summary>
-    public static CryptoKitMLKem FromPkcs8(KeyFormats.PrivateKey key)
+    public static CryptoKitMLKem FromPkcs8(
+        MLKemAlgorithm algorithm,
+        ReadOnlyMemory<byte> privateKey
+    )
     {
-        var algorithm = KeyFormats.MLKemAlgorithmFromOid(key.Oid);
-        if (key.Seed is null)
+        var (seed, expanded) = KeyFormats.ReadSeedOrExpandedKey(privateKey);
+        if (seed is not { } s)
         {
             throw new PlatformNotSupportedException(
                 "CryptoKit can only import ML-KEM private keys that include the seed."
             );
         }
-        if (key.Seed.Length != algorithm.PrivateSeedSizeInBytes)
+        if (s.Length != algorithm.PrivateSeedSizeInBytes)
         {
             throw new CryptographicException("The private key's seed has the wrong length.");
         }
-        var result = FromSeed(algorithm, key.Seed);
+        var result = FromSeed(algorithm, s.Span);
         // dk = dk_pke || ek || H(ek) || z (FIPS 203, Algorithm 16), and the seed is d || z. The ek
         // and z parts are checked against the seed; dk_pke can't be without CryptoKit's dk.
         int ekLength = result._publicKey.Length;
-        bool expandedMatches =
-            key.ExpandedKey is not { } expanded
-            || (
-                expanded.Length == algorithm.DecapsulationKeySizeInBytes
-                && expanded
-                    .AsSpan(expanded.Length - ekLength - 64, ekLength)
-                    .SequenceEqual(result._publicKey)
-                && expanded.AsSpan(^32).SequenceEqual(key.Seed.AsSpan(32))
-            );
-        bool publicKeyMatches =
-            key.PublicKey is not { } publicKey
-            || publicKey.AsSpan().SequenceEqual(result._publicKey);
-        if (!expandedMatches || !publicKeyMatches)
+        if (
+            expanded is { } e
+            && !(
+                e.Length == algorithm.DecapsulationKeySizeInBytes
+                && e.Span.Slice(e.Length - ekLength - 64, ekLength).SequenceEqual(result._publicKey)
+                && e.Span[^32..].SequenceEqual(s.Span[32..])
+            )
+        )
         {
             result.Dispose();
             throw new CryptographicException(
-                "The ML-KEM private key's seed doesn't match its expanded key or public key."
+                "The ML-KEM private key's seed doesn't match its expanded key."
             );
         }
         return result;
@@ -181,22 +176,24 @@ internal sealed class CryptoKitMLKem : MLKem
     {
         if (disposing)
         {
-            CryptographicOperations.ZeroMemory(_seed);
+            _seed?.Dispose();
         }
         base.Dispose(disposing);
     }
 
-    private byte[] RequireSeed() =>
-        _seed ?? throw new CryptographicException("The key has no private key.");
+    private ReadOnlySpan<byte> RequireSeed() =>
+        _seed is { } seed
+            ? seed.Span
+            : throw new CryptographicException("The key has no private key.");
 
     private static int AlgorithmId(MLKemAlgorithm algorithm)
     {
         ArgumentNullException.ThrowIfNull(algorithm);
         CryptoKit.ThrowIfUnsupported();
-        return algorithm == MLKemAlgorithm.MLKem768 ? 768
-            : algorithm == MLKemAlgorithm.MLKem1024 ? 1024
+        return algorithm == MLKemAlgorithm.MLKem1024
+            ? 1024
             : throw new PlatformNotSupportedException(
-                $"CryptoKit doesn't support {algorithm.Name}."
+                $"PqcPoly's CryptoKit backend doesn't support {algorithm.Name}."
             );
     }
 

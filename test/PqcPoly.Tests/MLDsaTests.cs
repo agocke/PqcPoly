@@ -28,15 +28,13 @@ public sealed class MLDsaTests
         return algorithm;
     }
 
-    private static MLDsaParameters BcParams(MLDsaAlgorithm algorithm) =>
+    internal static MLDsaParameters BcParams(MLDsaAlgorithm algorithm) =>
         algorithm == MLDsaAlgorithm.MLDsa44 ? MLDsaParameters.ml_dsa_44
         : algorithm == MLDsaAlgorithm.MLDsa65 ? MLDsaParameters.ml_dsa_65
         : MLDsaParameters.ml_dsa_87;
 
     /// <summary>ACVP keyGen: the seed must produce the expected public key.</summary>
     [Theory]
-    [InlineData("ML-DSA-44")]
-    [InlineData("ML-DSA-65")]
     [InlineData("ML-DSA-87")]
     public void AcvpKeyGen(string parameterSet)
     {
@@ -56,8 +54,6 @@ public sealed class MLDsaTests
     /// message, commitment, z, or hint, with contexts from 0 to 255 bytes.
     /// </summary>
     [Theory]
-    [InlineData("ML-DSA-44")]
-    [InlineData("ML-DSA-65")]
     [InlineData("ML-DSA-87")]
     public void AcvpSigVer(string parameterSet)
     {
@@ -78,8 +74,6 @@ public sealed class MLDsaTests
     /// contexts of many lengths. Both reject the same corruptions.
     /// </summary>
     [Theory]
-    [InlineData("ML-DSA-44")]
-    [InlineData("ML-DSA-65")]
     [InlineData("ML-DSA-87")]
     public void DifferentialSignVerify(string parameterSet)
     {
@@ -130,8 +124,6 @@ public sealed class MLDsaTests
     /// ours, in each private key form it writes.
     /// </summary>
     [Theory]
-    [InlineData("ML-DSA-44")]
-    [InlineData("ML-DSA-65")]
     [InlineData("ML-DSA-87")]
     public void DifferentialKeyEncoding(string parameterSet)
     {
@@ -218,7 +210,7 @@ public sealed class MLDsaTests
     [Fact]
     public void RejectsMismatchedSeedAndExpandedKey()
     {
-        var algorithm = Require("ML-DSA-65");
+        var algorithm = Require("ML-DSA-87");
         var bcParams = BcParams(algorithm);
         var a = MLDsaPrivateKeyParameters.FromSeed(
             bcParams,
@@ -230,53 +222,38 @@ public sealed class MLDsaTests
             RandomNumberGenerator.GetBytes(32),
             MLDsaPrivateKeyParameters.Format.SeedOnly
         );
-        var pkcs8 = Pkcs8Both("2.16.840.1.101.3.4.3.18", a.GetSeed(), b.GetEncoded());
+        var pkcs8 = Pkcs8Both("2.16.840.1.101.3.4.3.19", a.GetSeed(), b.GetEncoded());
         Assert.ThrowsAny<CryptographicException>(() => PlatformMLDsa.ImportPkcs8PrivateKey(pkcs8));
 
         // And the same structure with matching halves is accepted.
         using var key = PlatformMLDsa.ImportPkcs8PrivateKey(
-            Pkcs8Both("2.16.840.1.101.3.4.3.18", a.GetSeed(), a.GetEncoded())
+            Pkcs8Both("2.16.840.1.101.3.4.3.19", a.GetSeed(), a.GetEncoded())
         );
         Assert.Equal(a.GetPublicKey().GetEncoded(), key.ExportMLDsaPublicKey());
     }
 
     /// <summary>
-    /// A OneAsymmetricKey (PKCS#8 v2) imports when its public key belongs to its seed, and is
-    /// rejected when it doesn't. Only the CryptoKit backend's parsing is ours to test.
+    /// Like .NET's own import, every backend rejects a OneAsymmetricKey (PKCS#8 v2) that carries a
+    /// public key.
     /// </summary>
     [Fact]
-    public void Pkcs8V2PublicKeyMustMatchSeed()
+    public void RejectsPkcs8V2PublicKey()
     {
-        Assert.SkipWhen(MLDsa.IsSupported, "The BCL parses PKCS#8 here");
-        var algorithm = Require("ML-DSA-65");
-        var bcParams = BcParams(algorithm);
-        var a = MLDsaPrivateKeyParameters.FromSeed(
-            bcParams,
-            RandomNumberGenerator.GetBytes(32),
-            MLDsaPrivateKeyParameters.Format.SeedOnly
+        using var key = PlatformMLDsa.GenerateKey(Require("ML-DSA-87"));
+        var encoded = Pkcs8V2(
+            "2.16.840.1.101.3.4.3.19",
+            key.ExportMLDsaPrivateSeed(),
+            key.ExportMLDsaPublicKey()
         );
-        var b = MLDsaPrivateKeyParameters.FromSeed(
-            bcParams,
-            RandomNumberGenerator.GetBytes(32),
-            MLDsaPrivateKeyParameters.Format.SeedOnly
-        );
-        const string oid = "2.16.840.1.101.3.4.3.18";
-
-        using var key = PlatformMLDsa.ImportPkcs8PrivateKey(
-            Pkcs8V2(oid, a.GetSeed(), a.GetPublicKey().GetEncoded())
-        );
-        Assert.Equal(a.GetPublicKey().GetEncoded(), key.ExportMLDsaPublicKey());
         Assert.ThrowsAny<CryptographicException>(() =>
-            PlatformMLDsa.ImportPkcs8PrivateKey(
-                Pkcs8V2(oid, a.GetSeed(), b.GetPublicKey().GetEncoded())
-            )
+            PlatformMLDsa.ImportPkcs8PrivateKey(encoded)
         );
     }
 
     [Fact]
     public void RejectsMalformedKeys()
     {
-        var algorithm = Require("ML-DSA-65");
+        var algorithm = Require("ML-DSA-87");
         Assert.ThrowsAny<ArgumentException>(() =>
             PlatformMLDsa.ImportMLDsaPublicKey(algorithm, new byte[100])
         );
@@ -284,11 +261,11 @@ public sealed class MLDsaTests
             PlatformMLDsa.ImportMLDsaPrivateSeed(algorithm, new byte[31])
         );
         Assert.ThrowsAny<CryptographicException>(() =>
-            PlatformMLDsa.ImportSubjectPublicKeyInfo(Spki("2.16.840.1.101.3.4.3.18", new byte[100]))
+            PlatformMLDsa.ImportSubjectPublicKeyInfo(Spki("2.16.840.1.101.3.4.3.19", new byte[100]))
         );
         Assert.ThrowsAny<CryptographicException>(() =>
             PlatformMLDsa.ImportPkcs8PrivateKey(
-                Pkcs8Both("2.16.840.1.101.3.4.3.18", new byte[31], new byte[4032])
+                Pkcs8Both("2.16.840.1.101.3.4.3.19", new byte[31], new byte[4896])
             )
         );
 
@@ -321,7 +298,7 @@ public sealed class MLDsaTests
     [Fact]
     public void ContextLongerThan255BytesIsRejected()
     {
-        using var key = PlatformMLDsa.GenerateKey(Require("ML-DSA-65"));
+        using var key = PlatformMLDsa.GenerateKey(Require("ML-DSA-87"));
         Assert.Throws<ArgumentOutOfRangeException>(() => key.SignData([1], new byte[256]));
     }
 
@@ -332,10 +309,6 @@ public sealed class MLDsaTests
         Assert.SkipWhen(MLDsa.IsSupported, "The BCL supports ML-DSA here; CryptoKit isn't used");
         Assert.SkipUnless(PlatformMLDsa.IsSupported, "ML-DSA is not supported on this platform");
 
-        Assert.False(PlatformMLDsa.IsAlgorithmSupported(MLDsaAlgorithm.MLDsa44));
-        Assert.Throws<PlatformNotSupportedException>(() =>
-            PlatformMLDsa.GenerateKey(MLDsaAlgorithm.MLDsa44)
-        );
         Assert.Throws<PlatformNotSupportedException>(() =>
             PlatformMLDsa.ImportMLDsaPrivateKey(MLDsaAlgorithm.MLDsa87, new byte[4896])
         );

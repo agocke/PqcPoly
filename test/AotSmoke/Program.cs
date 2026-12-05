@@ -29,6 +29,17 @@ using (var pub = PlatformMLKem.ImportFromPem(key.ExportSubjectPublicKeyInfoPem()
     );
 }
 
+using (var key = PlatformCompositeMLDsa.GenerateKey(CompositeMLDsaAlgorithm.MLDsa87WithECDsaP384))
+using (var pub = PlatformCompositeMLDsa.ImportFromPem(key.ExportSubjectPublicKeyInfoPem()))
+{
+    var data = "hello"u8.ToArray();
+    var sig = key.SignData(data, "ctx"u8.ToArray());
+    Check(
+        "Composite ML-DSA-87/P-384 sign/verify",
+        pub.VerifyData(data, sig, "ctx"u8.ToArray()) && !pub.VerifyData(data, sig)
+    );
+}
+
 static void Check(string name, bool ok)
 {
     Console.WriteLine($"{name}: {(ok ? "ok" : "FAILED")}");

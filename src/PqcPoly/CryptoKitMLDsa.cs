@@ -3,17 +3,17 @@ using System.Security.Cryptography;
 namespace PqcPoly;
 
 /// <summary>
-/// An <see cref="MLDsa"/> backed by CryptoKit. CryptoKit supports ML-DSA-65 and ML-DSA-87, pure
-/// signing with a context, and keys held as their 32-byte seed. It has no HashML-DSA, external mu,
+/// An <see cref="MLDsa"/> backed by CryptoKit, for ML-DSA-87 (the only parameter set PqcPoly
+/// supports). CryptoKit does pure signing with a context, and holds keys as their 32-byte seed. It has no HashML-DSA, external mu,
 /// or expanded private keys, so those operations throw <see cref="PlatformNotSupportedException"/>.
 /// </summary>
 internal sealed class CryptoKitMLDsa : MLDsa
 {
     private readonly int _alg;
     private readonly byte[] _publicKey;
-    private readonly byte[]? _seed;
+    private readonly SecretBuffer? _seed;
 
-    private CryptoKitMLDsa(MLDsaAlgorithm algorithm, byte[] publicKey, byte[]? seed)
+    private CryptoKitMLDsa(MLDsaAlgorithm algorithm, byte[] publicKey, SecretBuffer? seed)
         : base(algorithm)
     {
         _alg = AlgorithmId(algorithm);
@@ -21,16 +21,13 @@ internal sealed class CryptoKitMLDsa : MLDsa
         _seed = seed;
     }
 
-    public static bool Supports(MLDsaAlgorithm algorithm) =>
-        algorithm == MLDsaAlgorithm.MLDsa65 || algorithm == MLDsaAlgorithm.MLDsa87;
-
     public static CryptoKitMLDsa Generate(MLDsaAlgorithm algorithm)
     {
         int alg = AlgorithmId(algorithm);
-        var seed = new byte[algorithm.PrivateSeedSizeInBytes];
+        var seed = new SecretBuffer(algorithm.PrivateSeedSizeInBytes);
         var publicKey = new byte[algorithm.PublicKeySizeInBytes];
         CryptoKit.Check(
-            CryptoKit.MLDsaGenerate(alg, seed, seed.Length, publicKey, publicKey.Length)
+            CryptoKit.MLDsaGenerate(alg, seed.Span, seed.Span.Length, publicKey, publicKey.Length)
         );
         return new CryptoKitMLDsa(algorithm, publicKey, seed);
     }
@@ -43,7 +40,7 @@ internal sealed class CryptoKitMLDsa : MLDsa
         CryptoKit.Check(
             CryptoKit.MLDsaPublicKey(alg, seed, seed.Length, publicKey, publicKey.Length)
         );
-        return new CryptoKitMLDsa(algorithm, publicKey, seed.ToArray());
+        return new CryptoKitMLDsa(algorithm, publicKey, SecretBuffer.Copy(seed));
     }
 
     public static CryptoKitMLDsa FromPublicKey(
@@ -56,39 +53,39 @@ internal sealed class CryptoKitMLDsa : MLDsa
     }
 
     /// <summary>
-    /// Imports a PKCS#8 key. CryptoKit needs the seed. When the key also carries the expanded form,
-    /// its leading rho must match the public key derived from the seed.
+    /// Imports the private key from a PKCS#8 key. CryptoKit needs the seed. When the key also
+    /// carries the expanded form, its leading rho must match the public key derived from the seed.
     /// </summary>
-    public static CryptoKitMLDsa FromPkcs8(KeyFormats.PrivateKey key)
+    public static CryptoKitMLDsa FromPkcs8(
+        MLDsaAlgorithm algorithm,
+        ReadOnlyMemory<byte> privateKey
+    )
     {
-        var algorithm = KeyFormats.MLDsaAlgorithmFromOid(key.Oid);
-        if (key.Seed is null)
+        var (seed, expanded) = KeyFormats.ReadSeedOrExpandedKey(privateKey);
+        if (seed is not { } s)
         {
             throw new PlatformNotSupportedException(
                 "CryptoKit can only import ML-DSA private keys that include the seed."
             );
         }
-        if (key.Seed.Length != algorithm.PrivateSeedSizeInBytes)
+        if (s.Length != algorithm.PrivateSeedSizeInBytes)
         {
             throw new CryptographicException("The private key's seed has the wrong length.");
         }
-        var result = FromSeed(algorithm, key.Seed);
+        var result = FromSeed(algorithm, s.Span);
         // An expanded private key begins with rho, as does the public key (FIPS 204, Algorithms
         // 22 and 24). The rest of it can't be checked without CryptoKit's expanded key.
-        bool expandedMatches =
-            key.ExpandedKey is not { } expanded
-            || (
-                expanded.Length == algorithm.PrivateKeySizeInBytes
-                && expanded.AsSpan(0, 32).SequenceEqual(result._publicKey.AsSpan(0, 32))
-            );
-        bool publicKeyMatches =
-            key.PublicKey is not { } publicKey
-            || publicKey.AsSpan().SequenceEqual(result._publicKey);
-        if (!expandedMatches || !publicKeyMatches)
+        if (
+            expanded is { } e
+            && !(
+                e.Length == algorithm.PrivateKeySizeInBytes
+                && e.Span[..32].SequenceEqual(result._publicKey.AsSpan(0, 32))
+            )
+        )
         {
             result.Dispose();
             throw new CryptographicException(
-                "The ML-DSA private key's seed doesn't match its expanded key or public key."
+                "The ML-DSA private key's seed doesn't match its expanded key."
             );
         }
         return result;
@@ -183,22 +180,24 @@ internal sealed class CryptoKitMLDsa : MLDsa
     {
         if (disposing)
         {
-            CryptographicOperations.ZeroMemory(_seed);
+            _seed?.Dispose();
         }
         base.Dispose(disposing);
     }
 
-    private byte[] RequireSeed() =>
-        _seed ?? throw new CryptographicException("The key has no private key.");
+    private ReadOnlySpan<byte> RequireSeed() =>
+        _seed is { } seed
+            ? seed.Span
+            : throw new CryptographicException("The key has no private key.");
 
     private static int AlgorithmId(MLDsaAlgorithm algorithm)
     {
         ArgumentNullException.ThrowIfNull(algorithm);
         CryptoKit.ThrowIfUnsupported();
-        return algorithm == MLDsaAlgorithm.MLDsa65 ? 65
-            : algorithm == MLDsaAlgorithm.MLDsa87 ? 87
+        return algorithm == MLDsaAlgorithm.MLDsa87
+            ? 87
             : throw new PlatformNotSupportedException(
-                $"CryptoKit doesn't support {algorithm.Name}."
+                $"PqcPoly's CryptoKit backend doesn't support {algorithm.Name}."
             );
     }
 
