@@ -310,7 +310,7 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
         // 5. If either ML-DSA.Sign() or Trad.Sign() return an error, then
         //    this process MUST return an error.
 
-        if (Or(!mldsaSigned, !tradSigned))
+        if (NoShortCircuitOr(!mldsaSigned, !tradSigned))
         {
             CryptographicOperations.ZeroMemory(destination);
             throw new CryptographicException("Composite ML-DSA signing failed.");
@@ -362,7 +362,7 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
         //
         //    Like .NET, check both without short-circuiting, so as not to reveal which failed.
 
-        return And(
+        return NoShortCircuitAnd(
             _mldsa.VerifyData(message, mldsaSig, _p.Label),
             _ecdsa.VerifyData(message, tradSig, _p.ECDsaHash, DSASignatureFormat.Rfc3279DerSequence)
         );
@@ -532,8 +532,8 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
 
     // As in .NET, kept from being inlined or optimized so both operands are always evaluated.
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static bool And(bool x, bool y) => x & y;
+    private static bool NoShortCircuitAnd(bool x, bool y) => x & y;
 
     [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-    private static bool Or(bool x, bool y) => x | y;
+    private static bool NoShortCircuitOr(bool x, bool y) => x | y;
 }
