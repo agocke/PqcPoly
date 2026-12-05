@@ -387,7 +387,8 @@ public sealed class CompositeMLDsaTests
             : null;
 
         // On .NET 11, .NET uses Windows' CNG for Composite ML-DSA on Windows, and CNG accepts bytes
-        // after the ECDSA signature. Ours rejects them everywhere.
+        // after the ECDSA signature when the result still fits the maximum signature size, so .NET's
+        // answer there depends on the signature. Ours rejects them everywhere.
         bool cng = OperatingSystem.IsWindows() && Environment.Version.Major >= 11;
 
         var wrong = new List<string>();
@@ -397,8 +398,8 @@ public sealed class CompositeMLDsaTests
             {
                 wrong.Add($"ours: {c}");
             }
-            bool dotnetValid = valid || (cng && c == "ECDSA with trailing data");
-            if (dotnet is not null && dotnet.VerifyData(m, sig, ctx) != dotnetValid)
+            bool skipDotnet = dotnet is null || (cng && c == "ECDSA with trailing data");
+            if (!skipDotnet && dotnet!.VerifyData(m, sig, ctx) != valid)
             {
                 wrong.Add($".NET: {c}");
             }
