@@ -386,6 +386,10 @@ public sealed class CompositeMLDsaTests
             )
             : null;
 
+        // On .NET 11, .NET uses Windows' CNG for Composite ML-DSA on Windows, and CNG accepts bytes
+        // after the ECDSA signature. Ours rejects them everywhere.
+        bool cng = OperatingSystem.IsWindows() && Environment.Version.Major >= 11;
+
         var wrong = new List<string>();
         foreach (var (c, m, sig, ctx, valid) in cases)
         {
@@ -393,7 +397,8 @@ public sealed class CompositeMLDsaTests
             {
                 wrong.Add($"ours: {c}");
             }
-            if (dotnet is not null && dotnet.VerifyData(m, sig, ctx) != valid)
+            bool dotnetValid = valid || (cng && c == "ECDSA with trailing data");
+            if (dotnet is not null && dotnet.VerifyData(m, sig, ctx) != dotnetValid)
             {
                 wrong.Add($".NET: {c}");
             }
@@ -460,9 +465,10 @@ public sealed class CompositeMLDsaTests
         Assert.ThrowsAny<CryptographicException>(() =>
             ImportPrivateKey(backend, algorithm, privateKey[..^1])
         );
-        // The other curve's key, under this algorithm.
+        // The other curve's key, under this algorithm. It's made by ours, since .NET doesn't support
+        // P-521 everywhere.
         var other = algorithm == P384 ? P521 : P384;
-        using var otherKey = Generate(backend, other);
+        using var otherKey = ManagedCompositeMLDsa.Generate(other);
         Assert.ThrowsAny<CryptographicException>(() =>
             ImportPrivateKey(backend, algorithm, otherKey.ExportCompositeMLDsaPrivateKey())
         );

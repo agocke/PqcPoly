@@ -47,7 +47,7 @@ them, and `IsAlgorithmSupported` returns false for them.
 
 | Platform | ML-DSA-87 and ML-KEM-1024 | Composite ML-DSA |
 |---|---|---|
-| Windows with PQC in CNG | BCL | BCL |
+| Windows with PQC in CNG | BCL | BCL; on .NET 11, CNG's own, without P-521 |
 | Linux with OpenSSL 3.5+ | BCL | BCL |
 | macOS 26+ | CryptoKit | PqcPoly, over CryptoKit ML-DSA |
 
@@ -57,7 +57,13 @@ Elsewhere, including older macOS, `IsSupported` is false and the factories throw
 Where .NET doesn't support Composite ML-DSA but `PlatformMLDsa` supports ML-DSA, PqcPoly builds it
 from a `PlatformMLDsa` key and an `ECDsa` key. It follows .NET's own implementation
 (draft-ietf-lamps-pq-composite-sigs-12), and is tested against the IETF test vectors and against
-.NET's implementation, so keys and signatures are interchangeable. `CompositeMLDsa` is experimental
+.NET's implementation, so keys and signatures are interchangeable.
+
+On .NET 11, .NET uses Windows' CNG for Composite ML-DSA on Windows, so PqcPoly does too. CNG doesn't
+support ML-DSA-87 with P-521, so there it's unsupported and throws `PlatformNotSupportedException`,
+as in .NET. CNG also accepts a signature with extra bytes after the ECDSA signature, which .NET's
+managed implementation (Linux, and Windows on .NET 10) and PqcPoly's reject. PqcPoly returns .NET's
+keys unchanged, so on .NET 11 on Windows such a signature verifies. `CompositeMLDsa` is experimental
 in .NET (`SYSLIB5006`), and so is `PlatformCompositeMLDsa`.
 
 ### CryptoKit limitations

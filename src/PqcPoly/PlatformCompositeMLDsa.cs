@@ -15,7 +15,9 @@ namespace PqcPoly;
 /// On every platform, only <see cref="CompositeMLDsaAlgorithm.MLDsa87WithECDsaP384"/> and
 /// <see cref="CompositeMLDsaAlgorithm.MLDsa87WithECDsaP521"/> are supported, following NSA advisory
 /// PP-26-4956: other algorithms throw <see cref="PlatformNotSupportedException"/>, even where .NET
-/// supports them.
+/// supports them. Where .NET supports Composite ML-DSA but not one of these, that one is unsupported
+/// too: on .NET 11, .NET uses Windows' CNG, which doesn't support
+/// <see cref="CompositeMLDsaAlgorithm.MLDsa87WithECDsaP521"/>.
 /// </para>
 /// </summary>
 /// <remarks>
