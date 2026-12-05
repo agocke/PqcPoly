@@ -256,6 +256,175 @@ public sealed class CompositeMLDsaTests
         }
     }
 
+    /// <summary>
+    /// Ours accepts and rejects the same signatures as .NET's implementation. Each case alters a
+    /// valid signature, and both implementations must give the expected answer. Where .NET has no
+    /// Composite ML-DSA, ours is still checked against the expected answers.
+    /// </summary>
+    [Theory]
+    [InlineData("P384")]
+    [InlineData("P521")]
+    public void VerifiesLikeDotNet(string name)
+    {
+        var algorithm = Require(name, Backend.Managed);
+        var n = new System.Numerics.BigInteger(
+            Org.BouncyCastle.Asn1.Nist.NistNamedCurves.GetByName(name == "P384" ? "P-384" : "P-521")
+                .N.ToByteArrayUnsigned(),
+            isUnsigned: true,
+            isBigEndian: true
+        );
+        int fieldSize = algorithm == P384 ? 48 : 66;
+
+        using var key = ManagedCompositeMLDsa.Generate(algorithm);
+        using var otherKey = ManagedCompositeMLDsa.Generate(algorithm);
+        var message = "message"u8.ToArray();
+        var context = "context"u8.ToArray();
+        var signature = key.SignData(message, context);
+        var other = key.SignData("other"u8.ToArray(), context);
+        var mldsaSig = signature[..4627];
+        var (r, s) = ReadEcdsaSignature(signature[4627..]);
+
+        static byte[] Flip(byte[] b, int i)
+        {
+            var c = (byte[])b.Clone();
+            c[i < 0 ? c.Length + i : i] ^= 1;
+            return c;
+        }
+        static System.Numerics.BigInteger Int(byte[] b) =>
+            new(b, isUnsigned: true, isBigEndian: true);
+        byte[] Pad(byte[] b) =>
+            [.. new byte[fieldSize - b.TrimStart((byte)0).Length], .. b.TrimStart((byte)0)];
+
+        // (name, message, signature, context, valid)
+        var cases = new (string, byte[], byte[], byte[], bool)[]
+        {
+            ("unaltered", message, signature, context, true),
+            ("wrong message", "other"u8.ToArray(), signature, context, false),
+            ("wrong context", message, signature, "other"u8.ToArray(), false),
+            ("no context", message, signature, [], false),
+            ("ML-DSA half altered", message, Flip(signature, 0), context, false),
+            ("ML-DSA half's last byte altered", message, Flip(signature, 4626), context, false),
+            ("ECDSA half altered", message, Flip(signature, -1), context, false),
+            (
+                "halves from two signatures",
+                message,
+                [.. mldsaSig, .. other[4627..]],
+                context,
+                false
+            ),
+            (
+                "halves from two signatures, swapped",
+                message,
+                [.. other[..4627], .. signature[4627..]],
+                context,
+                false
+            ),
+            (
+                "another key's signature",
+                message,
+                otherKey.SignData(message, context),
+                context,
+                false
+            ),
+            // ECDSA signatures are malleable: (r, n - s) is also valid, and neither the draft nor
+            // .NET rejects it.
+            (
+                "ECDSA s replaced by n - s",
+                message,
+                [.. mldsaSig, .. EcdsaDer(Int(r), n - Int(s))],
+                context,
+                true
+            ),
+            ("ECDSA r = 0", message, [.. mldsaSig, .. EcdsaDer(0, Int(s))], context, false),
+            ("ECDSA s = 0", message, [.. mldsaSig, .. EcdsaDer(Int(r), 0)], context, false),
+            ("ECDSA s = n", message, [.. mldsaSig, .. EcdsaDer(Int(r), n)], context, false),
+            (
+                "ECDSA r + n",
+                message,
+                [.. mldsaSig, .. EcdsaDer(Int(r) + n, Int(s))],
+                context,
+                false
+            ),
+            (
+                "ECDSA in IEEE P1363 form",
+                message,
+                [.. mldsaSig, .. Pad(r), .. Pad(s)],
+                context,
+                false
+            ),
+            (
+                "ECDSA integer with a leading zero (not DER)",
+                message,
+                [.. mldsaSig, .. Tlv(0x30, [.. Tlv(0x02, [0, .. r]), .. Tlv(0x02, s)])],
+                context,
+                false
+            ),
+            (
+                "ECDSA with a non-minimal length (not DER)",
+                message,
+                [
+                    .. mldsaSig,
+                    .. Tlv(0x30, [.. Tlv(0x02, r), .. Tlv(0x02, s)], nonMinimalLength: true),
+                ],
+                context,
+                false
+            ),
+            ("ECDSA truncated", message, signature[..^1], context, false),
+            ("ECDSA with trailing data", message, [.. signature, 0], context, false),
+            ("ECDSA half missing", message, mldsaSig, context, false),
+            ("ML-DSA half missing", message, signature[4627..], context, false),
+        };
+
+        using var publicKey = ManagedCompositeMLDsa.FromPublicKey(
+            algorithm,
+            key.ExportCompositeMLDsaPublicKey()
+        );
+        using var dotnet = CompositeMLDsa.IsAlgorithmSupported(algorithm)
+            ? CompositeMLDsa.ImportCompositeMLDsaPublicKey(
+                algorithm,
+                key.ExportCompositeMLDsaPublicKey()
+            )
+            : null;
+
+        var wrong = new List<string>();
+        foreach (var (c, m, sig, ctx, valid) in cases)
+        {
+            if (publicKey.VerifyData(m, sig, ctx) != valid)
+            {
+                wrong.Add($"ours: {c}");
+            }
+            if (dotnet is not null && dotnet.VerifyData(m, sig, ctx) != valid)
+            {
+                wrong.Add($".NET: {c}");
+            }
+        }
+        Assert.Empty(wrong);
+    }
+
+    private static (byte[] R, byte[] S) ReadEcdsaSignature(byte[] der)
+    {
+        var sequence = new AsnReader(der, AsnEncodingRules.DER).ReadSequence();
+        return (sequence.ReadIntegerBytes().ToArray(), sequence.ReadIntegerBytes().ToArray());
+    }
+
+    private static byte[] EcdsaDer(System.Numerics.BigInteger r, System.Numerics.BigInteger s)
+    {
+        var writer = new AsnWriter(AsnEncodingRules.DER);
+        using (writer.PushSequence())
+        {
+            writer.WriteInteger(r);
+            writer.WriteInteger(s);
+        }
+        return writer.Encode();
+    }
+
+    // A tag, length, and value written by hand, for encodings AsnWriter refuses to produce.
+    // nonMinimalLength writes the length in two bytes, with a redundant leading zero.
+    private static byte[] Tlv(byte tag, byte[] value, bool nonMinimalLength = false) =>
+        nonMinimalLength ? [tag, 0x82, 0, (byte)value.Length, .. value]
+        : value.Length < 128 ? [tag, (byte)value.Length, .. value]
+        : [tag, 0x81, (byte)value.Length, .. value];
+
     [Theory]
     [MemberData(nameof(Algorithms))]
     public void ContextIsPartOfTheSignature(string name, Backend backend)

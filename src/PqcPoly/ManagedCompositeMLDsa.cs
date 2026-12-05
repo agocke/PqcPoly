@@ -1,4 +1,5 @@
 using System.Formats.Asn1;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 
 namespace PqcPoly;
@@ -6,13 +7,20 @@ namespace PqcPoly;
 /// <summary>
 /// Composite ML-DSA (draft-ietf-lamps-pq-composite-sigs-12) built from an ML-DSA key from
 /// <see cref="PlatformMLDsa"/> and an ECDSA key, for platforms where .NET's
-/// <see cref="CompositeMLDsa"/> isn't supported. It follows .NET's own managed implementation
-/// (CompositeMLDsaManaged), so keys and signatures are interchangeable with it. It implements only
-/// the algorithms <see cref="AlgorithmPolicy"/> allows: ML-DSA-87 with ECDSA P-384 or P-521.
+/// <see cref="CompositeMLDsa"/> isn't supported. It implements only the algorithms
+/// <see cref="AlgorithmPolicy"/> allows: ML-DSA-87 with ECDSA P-384 or P-521.
 /// </summary>
+/// <remarks>
+/// This follows .NET's own managed implementation, CompositeMLDsaManaged and its ECDsaComponent
+/// (src/libraries/Common/src/System/Security/Cryptography in dotnet/runtime, release/10.0),
+/// method by method and with the same steps from the draft, so the two can be read side by side.
+/// It differs in one place: the ECPrivateKey is imported by .NET's ECDsa.ImportECPrivateKey and
+/// must re-export unchanged, so only DER is accepted, where .NET's implementation also accepts BER.
+/// </remarks>
 internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
 {
-    private static ReadOnlySpan<byte> Prefix => "CompositeAlgorithmSignatures2025"u8;
+    private static ReadOnlySpan<byte> MessageRepresentativePrefix =>
+        "CompositeAlgorithmSignatures2025"u8;
 
     // Both supported algorithms use ML-DSA-87 and pre-hash the message with SHA-512.
     private static readonly MLDsaAlgorithm s_mldsa = MLDsaAlgorithm.MLDsa87;
@@ -49,6 +57,9 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
         ),
     ];
 
+    // The seed plus an ECPrivateKey: under 128 bytes for P-521, the largest curve.
+    private const int MaxPrivateKeySize = 256;
+
     private readonly Parameters _p;
     private readonly MLDsa _mldsa;
     private readonly ECDsa _ecdsa;
@@ -61,8 +72,9 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
         _ecdsa = ecdsa;
     }
 
-    private int MLDsaPublicKeySize => s_mldsa.PublicKeySizeInBytes;
-    private int MLDsaSignatureSize => s_mldsa.SignatureSizeInBytes;
+    private static int MLDsaPublicKeySize => s_mldsa.PublicKeySizeInBytes;
+    private static int MLDsaSignatureSize => s_mldsa.SignatureSizeInBytes;
+    private static int MLDsaSeedSize => s_mldsa.PrivateSeedSizeInBytes;
     private int ECPointSize => 1 + 2 * _p.FieldSize;
 
     private static Parameters ParametersFor(CompositeMLDsaAlgorithm algorithm)
@@ -74,8 +86,38 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
     public static ManagedCompositeMLDsa Generate(CompositeMLDsaAlgorithm algorithm)
     {
         var p = ParametersFor(algorithm);
+
+        // draft-ietf-lamps-pq-composite-sigs-12, 4.1
+        // 1. Generate component keys
+        //
+        //    mldsaSeed = Random(32)
+        //    (mldsaPK, mldsaSK) = ML-DSA.KeyGen(mldsaSeed)
+        //    (tradPK, tradSK) = Trad.KeyGen()
+        //
+        // 2. Check for component key gen failure
+        //
+        //    if NOT (mldsaPK, mldsaSK) or NOT (tradPK, tradSK):
+        //      output "Key generation error"
+
         var mldsa = PlatformMLDsa.GenerateKey(s_mldsa);
-        return new ManagedCompositeMLDsa(p, mldsa, ECDsa.Create(p.Curve));
+        ECDsa ecdsa;
+        try
+        {
+            ecdsa = ECDsa.Create(p.Curve);
+        }
+        catch (CryptographicException)
+        {
+            mldsa.Dispose();
+            throw;
+        }
+
+        // 3. Output the composite public and private keys
+        //
+        //    pk = SerializePublicKey(mldsaPK, tradPK)
+        //    sk = SerializePrivateKey(mldsaSeed, tradSK)
+        //    return (pk, sk)
+
+        return new ManagedCompositeMLDsa(p, mldsa, ecdsa);
     }
 
     /// <summary>Imports mldsaPK || tradPK, where tradPK is an uncompressed EC point.</summary>
@@ -85,26 +127,46 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
     )
     {
         var p = ParametersFor(algorithm);
-        int mldsaSize = s_mldsa.PublicKeySizeInBytes;
-        if (source.Length != mldsaSize + 1 + 2 * p.FieldSize)
+
+        // The base class checks the length before importing; this is also called directly.
+        if (source.Length != MLDsaPublicKeySize + 1 + 2 * p.FieldSize)
         {
             throw new CryptographicException("The public key is the wrong size for the algorithm.");
         }
-        var point = source[mldsaSize..];
-        if (point[0] != 0x04)
+
+        // draft-ietf-lamps-pq-composite-sigs-12, 5.1
+        // 1. Parse each constituent encoded public key.
+        //
+        //       case ML-DSA-87:
+        //         mldsaPK = bytes[:2592]
+        //         tradPK  = bytes[2592:]
+        //
+        // 2. Output the component public keys
+        //
+        //    output (mldsaPK, tradPK)
+
+        var mldsaKey = source[..MLDsaPublicKeySize];
+        var tradKey = source[MLDsaPublicKeySize..];
+
+        // As in .NET, only the uncompressed form (04 || X || Y) is supported.
+        if (tradKey[0] != 0x04)
         {
             throw new CryptographicException("The ECDSA public key must be an uncompressed point.");
         }
-        var mldsa = PlatformMLDsa.ImportMLDsaPublicKey(s_mldsa, source[..mldsaSize]);
+
+        var mldsa = PlatformMLDsa.ImportMLDsaPublicKey(s_mldsa, mldsaKey);
         try
         {
-            var q = new ECPoint
+            var parameters = new ECParameters
             {
-                X = point.Slice(1, p.FieldSize).ToArray(),
-                Y = point.Slice(1 + p.FieldSize).ToArray(),
+                Curve = p.Curve,
+                Q = new ECPoint
+                {
+                    X = tradKey.Slice(1, p.FieldSize).ToArray(),
+                    Y = tradKey.Slice(1 + p.FieldSize).ToArray(),
+                },
             };
-            var ecdsa = ECDsa.Create(new ECParameters { Curve = p.Curve, Q = q });
-            return new ManagedCompositeMLDsa(p, mldsa, ecdsa);
+            return new ManagedCompositeMLDsa(p, mldsa, ECDsa.Create(parameters));
         }
         catch
         {
@@ -123,23 +185,38 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
     )
     {
         var p = ParametersFor(algorithm);
-        int seedSize = s_mldsa.PrivateSeedSizeInBytes;
-        if (source.Length <= seedSize)
+
+        // The base class checks the length before importing; this is also called directly.
+        if (source.Length <= MLDsaSeedSize)
         {
             throw new CryptographicException(
                 "The private key is the wrong size for the algorithm."
             );
         }
-        var mldsa = PlatformMLDsa.ImportMLDsaPrivateSeed(s_mldsa, source[..seedSize]);
+
+        // draft-ietf-lamps-pq-composite-sigs-12, 5.2
+        // 1. Parse each constituent encoded key.
+        //
+        //    mldsaSeed = bytes[:32]
+        //    tradSK  = bytes[32:]
+        //
+        // 2. Output the component private keys
+        //
+        //    output (mldsaSeed, tradSK)
+
+        var mldsaKey = source[..MLDsaSeedSize];
+        var tradKey = source[MLDsaSeedSize..];
+
+        var mldsa = PlatformMLDsa.ImportMLDsaPrivateSeed(s_mldsa, mldsaKey);
         var ecdsa = ECDsa.Create();
         var key = new ManagedCompositeMLDsa(p, mldsa, ecdsa);
         try
         {
-            ecdsa.ImportECPrivateKey(source[seedSize..], out _);
-            // .NET's ECPrivateKey decoder also accepts other curves and an included public key.
-            // Composite ML-DSA, like .NET's implementation of it, allows only
-            // ECPrivateKey { 1, D, [0] curve }, which is what the key exports: so it must export
-            // exactly what was imported.
+            ecdsa.ImportECPrivateKey(tradKey, out _);
+            // .NET's implementation requires ECPrivateKey { version 1, D, [0] the algorithm's
+            // curve } with no public key. ImportECPrivateKey also accepts other curves and an
+            // included public key, but ExportCompositeMLDsaPrivateKeyCore writes exactly that
+            // form: so the key must export exactly what was imported.
             if (!key.ExportsPrivateKey(source))
             {
                 throw new CryptographicException(
@@ -176,23 +253,74 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
         Span<byte> destination
     )
     {
-        // mldsaSig = ML-DSA.Sign(mldsaSK, M', ctx=Label); tradSig = Trad.Sign(tradSK, M');
-        // the signature is mldsaSig || tradSig.
-        byte[] message = MessageRepresentative(context, data);
-        _mldsa.SignData(message, destination[..MLDsaSignatureSize], _p.Label);
-        if (
-            !_ecdsa.TrySignData(
+        // draft-ietf-lamps-pq-composite-sigs-12, 4.2
+        // 1. If len(ctx) > 255:
+        //     return error
+        //
+        //    The base class has checked this.
+        //
+        // 2. Compute the Message representative M'.
+        //    As in FIPS 204, len(ctx) is encoded as a single unsigned byte.
+        //
+        //       M' :=  Prefix || Label || len(ctx) || ctx || PH( M )
+
+        byte[] message = GetMessageRepresentative(context, data);
+
+        // 3. Separate the private key into component keys
+        //    and re-generate the ML-DSA key from seed.
+        //
+        //    The component keys were imported already.
+        //
+        // 4. Generate the two component signatures independently by
+        //    calculating the signature over M' according to their algorithm
+        //    specifications.
+        //
+        //      mldsaSig = ML-DSA.Sign( mldsaSK, M', ctx=Label )
+        //      tradSig = Trad.Sign( tradSK, M' )
+        //
+        //    Both component signature processes are invoked, and no indication
+        //    is given about which one failed.
+
+        var mldsaSig = destination[..MLDsaSignatureSize];
+        var tradSig = destination[MLDsaSignatureSize..];
+
+        bool mldsaSigned = false;
+        bool tradSigned = false;
+        int tradBytesWritten = 0;
+
+        try
+        {
+            _mldsa.SignData(message, mldsaSig, _p.Label);
+            mldsaSigned = true;
+        }
+        catch (CryptographicException) { }
+
+        try
+        {
+            tradSigned = _ecdsa.TrySignData(
                 message,
-                destination[MLDsaSignatureSize..],
+                tradSig,
                 _p.ECDsaHash,
                 DSASignatureFormat.Rfc3279DerSequence,
-                out int ecdsaSize
-            )
-        )
-        {
-            throw new CryptographicException("The ECDSA signature didn't fit.");
+                out tradBytesWritten
+            );
         }
-        return MLDsaSignatureSize + ecdsaSize;
+        catch (CryptographicException) { }
+
+        // 5. If either ML-DSA.Sign() or Trad.Sign() return an error, then
+        //    this process MUST return an error.
+
+        if (NoShortCircuitOr(!mldsaSigned, !tradSigned))
+        {
+            CryptographicOperations.ZeroMemory(destination);
+            throw new CryptographicException("Composite ML-DSA signing failed.");
+        }
+
+        // 6. Output the encoded composite signature value.
+        //
+        //     s = SerializeSignatureValue(mldsaSig, tradSig)
+
+        return MLDsaSignatureSize + tradBytesWritten;
     }
 
     protected override bool VerifyDataCore(
@@ -201,60 +329,43 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
         ReadOnlySpan<byte> signature
     )
     {
-        byte[] message = MessageRepresentative(context, data);
-        // Both components are always checked (& rather than &&), so timing doesn't reveal which failed.
-        return _mldsa.VerifyData(message, signature[..MLDsaSignatureSize], _p.Label)
-            & _ecdsa.VerifyData(
-                message,
-                signature[MLDsaSignatureSize..],
-                _p.ECDsaHash,
-                DSASignatureFormat.Rfc3279DerSequence
-            );
-    }
+        // draft-ietf-lamps-pq-composite-sigs-12, 4.3
+        // 1. If len(ctx) > 255
+        //      return error
+        //
+        //    The base class has checked this, and that the signature's length is valid.
+        //
+        // 2. Separate the keys and signatures
+        //
+        //    (mldsaPK, tradPK)       = DeserializePublicKey(pk)
+        //    (mldsaSig, tradSig)  = DeserializeSignatureValue(s)
 
-    protected override int ExportCompositeMLDsaPublicKeyCore(Span<byte> destination)
-    {
-        _mldsa.ExportMLDsaPublicKey(destination[..MLDsaPublicKeySize]);
-        var q = _ecdsa.ExportParameters(includePrivateParameters: false).Q;
-        var point = destination.Slice(MLDsaPublicKeySize, ECPointSize);
-        point[0] = 0x04;
-        q.X.CopyTo(point[1..]);
-        q.Y.CopyTo(point[(1 + _p.FieldSize)..]);
-        return MLDsaPublicKeySize + ECPointSize;
-    }
+        var mldsaSig = signature[..MLDsaSignatureSize];
+        var tradSig = signature[MLDsaSignatureSize..];
 
-    protected override int ExportCompositeMLDsaPrivateKeyCore(Span<byte> destination)
-    {
-        int seedSize = s_mldsa.PrivateSeedSizeInBytes;
-        _mldsa.ExportMLDsaPrivateSeed(destination[..seedSize]);
-        // ExportParameters returns D in an ordinary array, which is zeroed below.
-        var parameters = _ecdsa.ExportParameters(includePrivateParameters: true);
-        // Room for the whole ECPrivateKey (82 bytes for P-521) up front, so the buffer is never
-        // reallocated, which would leave a copy of D behind.
-        var writer = new AsnWriter(AsnEncodingRules.DER, initialCapacity: 128);
-        try
-        {
-            // ECPrivateKey ::= SEQUENCE { version 1, privateKey OCTET STRING, parameters [0] curve }
-            using (writer.PushSequence())
-            {
-                writer.WriteInteger(1);
-                writer.WriteOctetString(parameters.D);
-                using (
-                    writer.PushSequence(
-                        new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)
-                    )
-                )
-                {
-                    writer.WriteObjectIdentifier(_p.CurveOid);
-                }
-            }
-            return seedSize + writer.Encode(destination[seedSize..]);
-        }
-        finally
-        {
-            writer.Reset();
-            CryptographicOperations.ZeroMemory(parameters.D);
-        }
+        // 3. Compute a Hash of the Message.
+        //    As in FIPS 204, len(ctx) is encoded as a single unsigned byte.
+        //
+        //     M' = Prefix || Label || len(ctx) || ctx || PH( M )
+
+        byte[] message = GetMessageRepresentative(context, data);
+
+        // 4. Check each component signature individually, according to its
+        //    algorithm specification.
+        //    If any fail, then the entire signature validation fails.
+        //
+        //     if not ML-DSA.Verify( mldsaPK, M', mldsaSig, ctx=Label ) then
+        //         output "Invalid signature"
+        //
+        //     if not Trad.Verify( tradPK, M', tradSig ) then
+        //         output "Invalid signature"
+        //
+        //    Like .NET, check both without short-circuiting, so as not to reveal which failed.
+
+        return NoShortCircuitAnd(
+            _mldsa.VerifyData(message, mldsaSig, _p.Label),
+            _ecdsa.VerifyData(message, tradSig, _p.ECDsaHash, DSASignatureFormat.Rfc3279DerSequence)
+        );
     }
 
     protected override bool TryExportPkcs8PrivateKeyCore(
@@ -272,8 +383,105 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
         );
     }
 
-    // The seed plus an ECPrivateKey: under 128 bytes for P-521, the largest curve.
-    private const int MaxPrivateKeySize = 256;
+    protected override int ExportCompositeMLDsaPublicKeyCore(Span<byte> destination)
+    {
+        // draft-ietf-lamps-pq-composite-sigs-12, 5.1
+        // 1. Combine and output the encoded public key
+        //
+        //    output mldsaPK || tradPK
+
+        _mldsa.ExportMLDsaPublicKey(destination[..MLDsaPublicKeySize]);
+
+        var parameters = _ecdsa.ExportParameters(includePrivateParameters: false);
+        parameters.Validate();
+        if (parameters.Q.X!.Length != _p.FieldSize || parameters.Q.Y!.Length != _p.FieldSize)
+        {
+            throw new CryptographicException("The ECDSA public key is the wrong size.");
+        }
+
+        // Uncompressed ECPoint format
+        var point = destination.Slice(MLDsaPublicKeySize, ECPointSize);
+        point[0] = 0x04;
+        parameters.Q.X.CopyTo(point[1..]);
+        parameters.Q.Y.CopyTo(point[(1 + _p.FieldSize)..]);
+        return MLDsaPublicKeySize + ECPointSize;
+    }
+
+    protected override int ExportCompositeMLDsaPrivateKeyCore(Span<byte> destination)
+    {
+        // draft-ietf-lamps-pq-composite-sigs-12, 5.2
+        // 1. Combine and output the encoded private key.
+        //
+        //    output mldsaSeed || tradSK
+
+        // ExportParameters returns D in an ordinary array, which is zeroed below.
+        var parameters = default(ECParameters);
+        // Room for the whole ECPrivateKey (82 bytes for P-521) up front, so the buffer is never
+        // reallocated, which would leave a copy of D behind.
+        var writer = new AsnWriter(AsnEncodingRules.DER, initialCapacity: 128);
+        try
+        {
+            _mldsa.ExportMLDsaPrivateSeed(destination[..MLDsaSeedSize]);
+
+            parameters = _ecdsa.ExportParameters(includePrivateParameters: true);
+            parameters.Validate();
+            if (parameters.D!.Length != _p.FieldSize)
+            {
+                throw new CryptographicException("The ECDSA private key is the wrong size.");
+            }
+            // The curve must be the algorithm's.
+            if (
+                !parameters.Curve.IsNamed
+                || (
+                    parameters.Curve.Oid.Value != _p.CurveOid
+                    && parameters.Curve.Oid.FriendlyName != _p.Curve.Oid.FriendlyName
+                )
+            )
+            {
+                throw new CryptographicException("The ECDSA key is on the wrong curve.");
+            }
+
+            // ECPrivateKey (RFC 5915) with no public key.
+            using (writer.PushSequence())
+            {
+                writer.WriteInteger(1);
+                writer.WriteOctetString(parameters.D);
+                using (
+                    writer.PushSequence(
+                        new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)
+                    )
+                )
+                {
+                    writer.WriteObjectIdentifier(_p.CurveOid);
+                }
+            }
+            if (!writer.TryEncode(destination[MLDsaSeedSize..], out int written))
+            {
+                throw new CryptographicException("The ECDSA private key didn't fit.");
+            }
+            return MLDsaSeedSize + written;
+        }
+        catch (CryptographicException)
+        {
+            CryptographicOperations.ZeroMemory(destination);
+            throw;
+        }
+        finally
+        {
+            writer.Reset();
+            CryptographicOperations.ZeroMemory(parameters.D);
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _mldsa.Dispose();
+            _ecdsa.Dispose();
+        }
+        base.Dispose(disposing);
+    }
 
     private bool ExportsPrivateKey(ReadOnlySpan<byte> expected)
     {
@@ -289,31 +497,43 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
         }
     }
 
-    protected override void Dispose(bool disposing)
+    // M' = Prefix || Label || len(ctx) || ctx || PH( M ), where PH is SHA-512 for both algorithms.
+    private byte[] GetMessageRepresentative(ReadOnlySpan<byte> context, ReadOnlySpan<byte> message)
     {
-        if (disposing)
-        {
-            _mldsa.Dispose();
-            _ecdsa.Dispose();
-        }
-        base.Dispose(disposing);
-    }
-
-    /// <summary>M' = Prefix || Label || len(ctx) || ctx || SHA-512(M).</summary>
-    private byte[] MessageRepresentative(ReadOnlySpan<byte> context, ReadOnlySpan<byte> data)
-    {
-        byte[] message = new byte[
-            Prefix.Length + _p.Label.Length + 1 + context.Length + SHA512.HashSizeInBytes
+        byte[] mPrime = new byte[
+            MessageRepresentativePrefix.Length
+                + _p.Label.Length
+                + 1
+                + context.Length
+                + SHA512.HashSizeInBytes
         ];
-        var rest = message.AsSpan();
-        Prefix.CopyTo(rest);
-        rest = rest[Prefix.Length..];
+        var rest = mPrime.AsSpan();
+
+        // Prefix
+        MessageRepresentativePrefix.CopyTo(rest);
+        rest = rest[MessageRepresentativePrefix.Length..];
+
+        // Label
         _p.Label.CopyTo(rest);
         rest = rest[_p.Label.Length..];
-        rest[0] = (byte)context.Length; // The base class has checked it's at most 255.
+
+        // len(ctx)
+        rest[0] = (byte)context.Length;
         rest = rest[1..];
+
+        // ctx
         context.CopyTo(rest);
-        SHA512.HashData(data, rest[context.Length..]);
-        return message;
+        rest = rest[context.Length..];
+
+        // PH( M )
+        SHA512.HashData(message, rest);
+        return mPrime;
     }
+
+    // As in .NET, kept from being inlined or optimized so both operands are always evaluated.
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
+    private static bool NoShortCircuitAnd(bool x, bool y) => x & y;
+
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
+    private static bool NoShortCircuitOr(bool x, bool y) => x | y;
 }
