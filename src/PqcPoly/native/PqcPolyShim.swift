@@ -1,7 +1,8 @@
 // C-callable wrappers over CryptoKit's ML-DSA and ML-KEM, used on macOS where
 // System.Security.Cryptography.MLDsa and MLKem are unsupported.
 //
-// `alg` selects the parameter set: 65 or 87 for ML-DSA, 768 or 1024 for ML-KEM.
+// `alg` selects the parameter set: 87 for ML-DSA, 1024 for ML-KEM. Those are the only ones PqcPoly
+// supports (see AlgorithmPolicy.cs); anything else returns `unsupported`.
 // Keys are passed as their FIPS 203/204 encodings: the private seed and the
 // public (encapsulation) key. Every buffer comes with its length, and outputs
 // must be exactly the expected size.
@@ -40,9 +41,6 @@ public func pqcpolyMLDsaGenerate(
     return run {
         let seed: Data, publicKey: Data
         switch alg {
-        case 65:
-            let key = try MLDSA65.PrivateKey()
-            (seed, publicKey) = (key.seedRepresentation, key.publicKey.rawRepresentation)
         case 87:
             let key = try MLDSA87.PrivateKey()
             (seed, publicKey) = (key.seedRepresentation, key.publicKey.rawRepresentation)
@@ -66,7 +64,6 @@ public func pqcpolyMLDsaPublicKey(
         let seed = wrap(seed, seedLength)
         let publicKey: Data
         switch alg {
-        case 65: publicKey = try MLDSA65.PrivateKey(seedRepresentation: seed, publicKey: nil).publicKey.rawRepresentation
         case 87: publicKey = try MLDSA87.PrivateKey(seedRepresentation: seed, publicKey: nil).publicKey.rawRepresentation
         default: throw Unsupported()
         }
@@ -88,7 +85,6 @@ public func pqcpolyMLDsaSign(
         let (seed, data, context) = (wrap(seed, seedLength), wrap(data, dataLength), wrap(context, contextLength))
         let signature: Data
         switch alg {
-        case 65: signature = try MLDSA65.PrivateKey(seedRepresentation: seed, publicKey: nil).signature(for: data, context: context)
         case 87: signature = try MLDSA87.PrivateKey(seedRepresentation: seed, publicKey: nil).signature(for: data, context: context)
         default: throw Unsupported()
         }
@@ -111,7 +107,6 @@ public func pqcpolyMLDsaVerify(
         let (data, context, signature) = (wrap(data, dataLength), wrap(context, contextLength), wrap(signature, signatureLength))
         let valid: Bool
         switch alg {
-        case 65: valid = try MLDSA65.PublicKey(rawRepresentation: publicKey).isValidSignature(signature, for: data, context: context)
         case 87: valid = try MLDSA87.PublicKey(rawRepresentation: publicKey).isValidSignature(signature, for: data, context: context)
         default: throw Unsupported()
         }
@@ -131,9 +126,6 @@ public func pqcpolyMLKemGenerate(
     return run {
         let seed: Data, publicKey: Data
         switch alg {
-        case 768:
-            let key = try MLKEM768.PrivateKey()
-            (seed, publicKey) = (key.seedRepresentation, key.publicKey.rawRepresentation)
         case 1024:
             let key = try MLKEM1024.PrivateKey()
             (seed, publicKey) = (key.seedRepresentation, key.publicKey.rawRepresentation)
@@ -157,7 +149,6 @@ public func pqcpolyMLKemPublicKey(
         let seed = wrap(seed, seedLength)
         let publicKey: Data
         switch alg {
-        case 768: publicKey = try MLKEM768.PrivateKey(seedRepresentation: seed, publicKey: nil).publicKey.rawRepresentation
         case 1024: publicKey = try MLKEM1024.PrivateKey(seedRepresentation: seed, publicKey: nil).publicKey.rawRepresentation
         default: throw Unsupported()
         }
@@ -178,7 +169,6 @@ public func pqcpolyMLKemEncapsulate(
         let publicKey = wrap(publicKey, publicKeyLength)
         let result: KEM.EncapsulationResult
         switch alg {
-        case 768: result = try MLKEM768.PublicKey(rawRepresentation: publicKey).encapsulate()
         case 1024: result = try MLKEM1024.PublicKey(rawRepresentation: publicKey).encapsulate()
         default: throw Unsupported()
         }
@@ -200,7 +190,6 @@ public func pqcpolyMLKemDecapsulate(
         let (seed, ciphertext) = (wrap(seed, seedLength), wrap(ciphertext, ciphertextLength))
         let sharedSecret: SymmetricKey
         switch alg {
-        case 768: sharedSecret = try MLKEM768.PrivateKey(seedRepresentation: seed, publicKey: nil).decapsulate(ciphertext)
         case 1024: sharedSecret = try MLKEM1024.PrivateKey(seedRepresentation: seed, publicKey: nil).decapsulate(ciphertext)
         default: throw Unsupported()
         }

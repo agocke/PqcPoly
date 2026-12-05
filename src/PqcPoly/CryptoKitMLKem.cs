@@ -3,8 +3,8 @@ using System.Security.Cryptography;
 namespace PqcPoly;
 
 /// <summary>
-/// An <see cref="MLKem"/> backed by CryptoKit. CryptoKit supports ML-KEM-768 and ML-KEM-1024, with
-/// private keys held as their 64-byte seed (d || z). It can't import or export the expanded
+/// An <see cref="MLKem"/> backed by CryptoKit, for ML-KEM-1024 (the only parameter set PqcPoly
+/// supports). CryptoKit holds private keys as their 64-byte seed (d || z). It can't import or export the expanded
 /// decapsulation key, so those operations throw <see cref="PlatformNotSupportedException"/>.
 /// </summary>
 internal sealed class CryptoKitMLKem : MLKem
@@ -20,9 +20,6 @@ internal sealed class CryptoKitMLKem : MLKem
         _publicKey = publicKey;
         _seed = seed;
     }
-
-    public static bool Supports(MLKemAlgorithm algorithm) =>
-        algorithm == MLKemAlgorithm.MLKem768 || algorithm == MLKemAlgorithm.MLKem1024;
 
     public static CryptoKitMLKem Generate(MLKemAlgorithm algorithm)
     {
@@ -193,10 +190,10 @@ internal sealed class CryptoKitMLKem : MLKem
     {
         ArgumentNullException.ThrowIfNull(algorithm);
         CryptoKit.ThrowIfUnsupported();
-        return algorithm == MLKemAlgorithm.MLKem768 ? 768
-            : algorithm == MLKemAlgorithm.MLKem1024 ? 1024
+        return algorithm == MLKemAlgorithm.MLKem1024
+            ? 1024
             : throw new PlatformNotSupportedException(
-                $"CryptoKit doesn't support {algorithm.Name}."
+                $"PqcPoly's CryptoKit backend doesn't support {algorithm.Name}."
             );
     }
 

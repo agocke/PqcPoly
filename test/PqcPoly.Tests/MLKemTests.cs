@@ -26,15 +26,13 @@ public sealed class MLKemTests
         return algorithm;
     }
 
-    private static MLKemParameters BcParams(MLKemAlgorithm algorithm) =>
+    internal static MLKemParameters BcParams(MLKemAlgorithm algorithm) =>
         algorithm == MLKemAlgorithm.MLKem512 ? MLKemParameters.ml_kem_512
         : algorithm == MLKemAlgorithm.MLKem768 ? MLKemParameters.ml_kem_768
         : MLKemParameters.ml_kem_1024;
 
     /// <summary>ACVP keyGen: the seed d || z must produce the expected encapsulation key.</summary>
     [Theory]
-    [InlineData("ML-KEM-512")]
-    [InlineData("ML-KEM-768")]
     [InlineData("ML-KEM-1024")]
     public void AcvpKeyGen(string parameterSet)
     {
@@ -57,8 +55,6 @@ public sealed class MLKemTests
     /// reduced mod q must be rejected on import.
     /// </summary>
     [Theory]
-    [InlineData("ML-KEM-512")]
-    [InlineData("ML-KEM-768")]
     [InlineData("ML-KEM-1024")]
     public void AcvpEncapsulationKeyCheck(string parameterSet)
     {
@@ -83,8 +79,6 @@ public sealed class MLKemTests
     /// give the expanded decapsulation key, which CryptoKit can't import.
     /// </summary>
     [Theory]
-    [InlineData("ML-KEM-512")]
-    [InlineData("ML-KEM-768")]
     [InlineData("ML-KEM-1024")]
     public void AcvpDecapsulation(string parameterSet)
     {
@@ -108,8 +102,6 @@ public sealed class MLKemTests
     /// same implicit-rejection secret in both, which checks z is in the right place in the seed.
     /// </summary>
     [Theory]
-    [InlineData("ML-KEM-512")]
-    [InlineData("ML-KEM-768")]
     [InlineData("ML-KEM-1024")]
     public void DifferentialEncapsulateDecapsulate(string parameterSet)
     {
@@ -145,8 +137,6 @@ public sealed class MLKemTests
     /// ours, in each private key form it writes.
     /// </summary>
     [Theory]
-    [InlineData("ML-KEM-512")]
-    [InlineData("ML-KEM-768")]
     [InlineData("ML-KEM-1024")]
     public void DifferentialKeyEncoding(string parameterSet)
     {
@@ -202,18 +192,18 @@ public sealed class MLKemTests
     [Fact]
     public void RejectsMismatchedSeedAndExpandedKey()
     {
-        var algorithm = Require("ML-KEM-768");
+        var algorithm = Require("ML-KEM-1024");
         var bcParams = BcParams(algorithm);
         var a = MLKemPrivateKeyParameters.FromSeed(bcParams, RandomNumberGenerator.GetBytes(64));
         var b = MLKemPrivateKeyParameters.FromSeed(bcParams, RandomNumberGenerator.GetBytes(64));
         Assert.ThrowsAny<CryptographicException>(() =>
             PlatformMLKem.ImportPkcs8PrivateKey(
-                MLDsaTests.Pkcs8Both("2.16.840.1.101.3.4.4.2", a.GetSeed(), b.GetEncoded())
+                MLDsaTests.Pkcs8Both("2.16.840.1.101.3.4.4.3", a.GetSeed(), b.GetEncoded())
             )
         );
 
         using var key = PlatformMLKem.ImportPkcs8PrivateKey(
-            MLDsaTests.Pkcs8Both("2.16.840.1.101.3.4.4.2", a.GetSeed(), a.GetEncoded())
+            MLDsaTests.Pkcs8Both("2.16.840.1.101.3.4.4.3", a.GetSeed(), a.GetEncoded())
         );
         Assert.Equal(a.GetPublicKeyEncoded(), key.ExportEncapsulationKey());
     }
@@ -226,11 +216,11 @@ public sealed class MLKemTests
     public void Pkcs8V2PublicKeyMustMatchSeed()
     {
         Assert.SkipWhen(MLKem.IsSupported, "The BCL parses PKCS#8 here");
-        var algorithm = Require("ML-KEM-768");
+        var algorithm = Require("ML-KEM-1024");
         var bcParams = BcParams(algorithm);
         var a = MLKemPrivateKeyParameters.FromSeed(bcParams, RandomNumberGenerator.GetBytes(64));
         var b = MLKemPrivateKeyParameters.FromSeed(bcParams, RandomNumberGenerator.GetBytes(64));
-        const string oid = "2.16.840.1.101.3.4.4.2";
+        const string oid = "2.16.840.1.101.3.4.4.3";
 
         using var key = PlatformMLKem.ImportPkcs8PrivateKey(
             MLDsaTests.Pkcs8V2(oid, a.GetSeed(), a.GetPublicKeyEncoded())
@@ -246,7 +236,7 @@ public sealed class MLKemTests
     [Fact]
     public void PublicKeyCannotDecapsulate()
     {
-        var algorithm = Require("ML-KEM-768");
+        var algorithm = Require("ML-KEM-1024");
         using var key = PlatformMLKem.GenerateKey(algorithm);
         using var pub = PlatformMLKem.ImportEncapsulationKey(
             algorithm,
@@ -261,7 +251,7 @@ public sealed class MLKemTests
     [Fact]
     public void RejectsMalformedKeys()
     {
-        var algorithm = Require("ML-KEM-768");
+        var algorithm = Require("ML-KEM-1024");
         Assert.ThrowsAny<ArgumentException>(() =>
             PlatformMLKem.ImportEncapsulationKey(algorithm, new byte[100])
         );
@@ -270,12 +260,12 @@ public sealed class MLKemTests
         );
         Assert.ThrowsAny<CryptographicException>(() =>
             PlatformMLKem.ImportSubjectPublicKeyInfo(
-                MLDsaTests.Spki("2.16.840.1.101.3.4.4.2", new byte[100])
+                MLDsaTests.Spki("2.16.840.1.101.3.4.4.3", new byte[100])
             )
         );
         Assert.ThrowsAny<CryptographicException>(() =>
             PlatformMLKem.ImportPkcs8PrivateKey(
-                MLDsaTests.Pkcs8Both("2.16.840.1.101.3.4.4.2", new byte[32], new byte[2400])
+                MLDsaTests.Pkcs8Both("2.16.840.1.101.3.4.4.3", new byte[32], new byte[3168])
             )
         );
 
@@ -288,7 +278,7 @@ public sealed class MLKemTests
         );
 
         // An ML-DSA key isn't an ML-KEM key.
-        using var dsa = PlatformMLDsa.GenerateKey(MLDsaAlgorithm.MLDsa65);
+        using var dsa = PlatformMLDsa.GenerateKey(MLDsaAlgorithm.MLDsa87);
         Assert.ThrowsAny<CryptographicException>(() =>
             PlatformMLKem.ImportFromPem(dsa.ExportSubjectPublicKeyInfoPem())
         );
@@ -300,19 +290,15 @@ public sealed class MLKemTests
         Assert.SkipWhen(MLKem.IsSupported, "The BCL supports ML-KEM here; CryptoKit isn't used");
         Assert.SkipUnless(PlatformMLKem.IsSupported, "ML-KEM is not supported on this platform");
 
-        Assert.False(PlatformMLKem.IsAlgorithmSupported(MLKemAlgorithm.MLKem512));
         Assert.Throws<PlatformNotSupportedException>(() =>
-            PlatformMLKem.GenerateKey(MLKemAlgorithm.MLKem512)
-        );
-        Assert.Throws<PlatformNotSupportedException>(() =>
-            PlatformMLKem.ImportDecapsulationKey(MLKemAlgorithm.MLKem768, new byte[2400])
+            PlatformMLKem.ImportDecapsulationKey(MLKemAlgorithm.MLKem1024, new byte[3168])
         );
 
-        using var key = PlatformMLKem.GenerateKey(MLKemAlgorithm.MLKem768);
+        using var key = PlatformMLKem.GenerateKey(MLKemAlgorithm.MLKem1024);
         Assert.Throws<PlatformNotSupportedException>(() => key.ExportDecapsulationKey());
 
         var expandedOnly = MLKemPrivateKeyParameters.FromSeed(
-            MLKemParameters.ml_kem_768,
+            MLKemParameters.ml_kem_1024,
             RandomNumberGenerator.GetBytes(64),
             MLKemPrivateKeyParameters.Format.EncodingOnly
         );

@@ -3,8 +3,8 @@ using System.Security.Cryptography;
 namespace PqcPoly;
 
 /// <summary>
-/// An <see cref="MLDsa"/> backed by CryptoKit. CryptoKit supports ML-DSA-65 and ML-DSA-87, pure
-/// signing with a context, and keys held as their 32-byte seed. It has no HashML-DSA, external mu,
+/// An <see cref="MLDsa"/> backed by CryptoKit, for ML-DSA-87 (the only parameter set PqcPoly
+/// supports). CryptoKit does pure signing with a context, and holds keys as their 32-byte seed. It has no HashML-DSA, external mu,
 /// or expanded private keys, so those operations throw <see cref="PlatformNotSupportedException"/>.
 /// </summary>
 internal sealed class CryptoKitMLDsa : MLDsa
@@ -20,9 +20,6 @@ internal sealed class CryptoKitMLDsa : MLDsa
         _publicKey = publicKey;
         _seed = seed;
     }
-
-    public static bool Supports(MLDsaAlgorithm algorithm) =>
-        algorithm == MLDsaAlgorithm.MLDsa65 || algorithm == MLDsaAlgorithm.MLDsa87;
 
     public static CryptoKitMLDsa Generate(MLDsaAlgorithm algorithm)
     {
@@ -195,10 +192,10 @@ internal sealed class CryptoKitMLDsa : MLDsa
     {
         ArgumentNullException.ThrowIfNull(algorithm);
         CryptoKit.ThrowIfUnsupported();
-        return algorithm == MLDsaAlgorithm.MLDsa65 ? 65
-            : algorithm == MLDsaAlgorithm.MLDsa87 ? 87
+        return algorithm == MLDsaAlgorithm.MLDsa87
+            ? 87
             : throw new PlatformNotSupportedException(
-                $"CryptoKit doesn't support {algorithm.Name}."
+                $"PqcPoly's CryptoKit backend doesn't support {algorithm.Name}."
             );
     }
 

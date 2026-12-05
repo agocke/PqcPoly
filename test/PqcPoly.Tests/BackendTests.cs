@@ -31,8 +31,8 @@ public sealed class BackendTests
         Assert.False(PlatformMLDsa.IsAlgorithmSupported(MLDsaAlgorithm.MLDsa65));
         Assert.False(PlatformMLDsa.IsAlgorithmSupported(MLDsaAlgorithm.MLDsa87));
 
-        var alg = MLDsaAlgorithm.MLDsa65;
-        const string oid = "2.16.840.1.101.3.4.3.18";
+        var alg = MLDsaAlgorithm.MLDsa87;
+        const string oid = "2.16.840.1.101.3.4.3.19";
         var publicKey = new byte[alg.PublicKeySizeInBytes];
         var seed = new byte[alg.PrivateSeedSizeInBytes];
         var expanded = new byte[alg.PrivateKeySizeInBytes];
@@ -65,8 +65,8 @@ public sealed class BackendTests
         Assert.False(PlatformMLKem.IsAlgorithmSupported(MLKemAlgorithm.MLKem768));
         Assert.False(PlatformMLKem.IsAlgorithmSupported(MLKemAlgorithm.MLKem1024));
 
-        var alg = MLKemAlgorithm.MLKem768;
-        const string oid = "2.16.840.1.101.3.4.4.2";
+        var alg = MLKemAlgorithm.MLKem1024;
+        const string oid = "2.16.840.1.101.3.4.4.3";
         var publicKey = new byte[alg.EncapsulationKeySizeInBytes];
         var seed = new byte[alg.PrivateSeedSizeInBytes];
         var expanded = new byte[alg.DecapsulationKeySizeInBytes];

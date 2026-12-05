@@ -61,6 +61,36 @@ internal static class KeyFormats
             _ => throw new CryptographicException($"The key's algorithm ({oid}) is not ML-KEM."),
         };
 
+    /// <summary>
+    /// Maps every Composite ML-DSA OID (draft-ietf-lamps-pq-composite-sigs-12) to its algorithm, so
+    /// that keys for algorithms PqcPoly doesn't allow are recognized and refused by AlgorithmPolicy.
+    /// </summary>
+    public static CompositeMLDsaAlgorithm CompositeMLDsaAlgorithmFromOid(string oid) =>
+        oid switch
+        {
+            "1.3.6.1.5.5.7.6.37" => CompositeMLDsaAlgorithm.MLDsa44WithRSA2048Pss,
+            "1.3.6.1.5.5.7.6.38" => CompositeMLDsaAlgorithm.MLDsa44WithRSA2048Pkcs15,
+            "1.3.6.1.5.5.7.6.39" => CompositeMLDsaAlgorithm.MLDsa44WithEd25519,
+            "1.3.6.1.5.5.7.6.40" => CompositeMLDsaAlgorithm.MLDsa44WithECDsaP256,
+            "1.3.6.1.5.5.7.6.41" => CompositeMLDsaAlgorithm.MLDsa65WithRSA3072Pss,
+            "1.3.6.1.5.5.7.6.42" => CompositeMLDsaAlgorithm.MLDsa65WithRSA3072Pkcs15,
+            "1.3.6.1.5.5.7.6.43" => CompositeMLDsaAlgorithm.MLDsa65WithRSA4096Pss,
+            "1.3.6.1.5.5.7.6.44" => CompositeMLDsaAlgorithm.MLDsa65WithRSA4096Pkcs15,
+            "1.3.6.1.5.5.7.6.45" => CompositeMLDsaAlgorithm.MLDsa65WithECDsaP256,
+            "1.3.6.1.5.5.7.6.46" => CompositeMLDsaAlgorithm.MLDsa65WithECDsaP384,
+            "1.3.6.1.5.5.7.6.47" => CompositeMLDsaAlgorithm.MLDsa65WithECDsaBrainpoolP256r1,
+            "1.3.6.1.5.5.7.6.48" => CompositeMLDsaAlgorithm.MLDsa65WithEd25519,
+            "1.3.6.1.5.5.7.6.49" => CompositeMLDsaAlgorithm.MLDsa87WithECDsaP384,
+            "1.3.6.1.5.5.7.6.50" => CompositeMLDsaAlgorithm.MLDsa87WithECDsaBrainpoolP384r1,
+            "1.3.6.1.5.5.7.6.51" => CompositeMLDsaAlgorithm.MLDsa87WithEd448,
+            "1.3.6.1.5.5.7.6.52" => CompositeMLDsaAlgorithm.MLDsa87WithRSA3072Pss,
+            "1.3.6.1.5.5.7.6.53" => CompositeMLDsaAlgorithm.MLDsa87WithRSA4096Pss,
+            "1.3.6.1.5.5.7.6.54" => CompositeMLDsaAlgorithm.MLDsa87WithECDsaP521,
+            _ => throw new CryptographicException(
+                $"The key's algorithm ({oid}) is not Composite ML-DSA."
+            ),
+        };
+
     /// <summary>Reads a SubjectPublicKeyInfo, returning the algorithm OID and the raw public key.</summary>
     public static (string Oid, byte[] PublicKey) ReadSubjectPublicKeyInfo(ReadOnlySpan<byte> source)
     {
@@ -88,12 +118,19 @@ internal static class KeyFormats
     }
 
     /// <summary>
-    /// Reads a PKCS#8 PrivateKeyInfo (version 1) or OneAsymmetricKey (version 2, RFC 5958) whose
-    /// private key is the ML-DSA/ML-KEM CHOICE of
-    /// <c>seed [0] IMPLICIT OCTET STRING</c>, <c>expandedKey OCTET STRING</c>, or
-    /// <c>both SEQUENCE { seed, expandedKey }</c>.
+    /// A PKCS#8 key's algorithm OID, the contents of its privateKey OCTET STRING, and the public key
+    /// of a version 2 (OneAsymmetricKey) encoding, if present. Dispose zeroes PrivateKey.
     /// </summary>
-    public static PrivateKey ReadPkcs8(ReadOnlySpan<byte> source)
+    public sealed record PrivateKeyInfo(string Oid, byte[] PrivateKey, byte[]? PublicKey)
+        : IDisposable
+    {
+        public void Dispose() => CryptographicOperations.ZeroMemory(PrivateKey);
+    }
+
+    /// <summary>
+    /// Reads a PKCS#8 PrivateKeyInfo (version 1) or OneAsymmetricKey (version 2, RFC 5958).
+    /// </summary>
+    public static PrivateKeyInfo ReadPrivateKeyInfo(ReadOnlySpan<byte> source)
     {
         byte[] copy = source.ToArray();
         byte[]? privateKey = null;
@@ -128,31 +165,55 @@ internal static class KeyFormats
                 }
             }
             info.ThrowIfNotEmpty();
+            var result = new PrivateKeyInfo(oid, privateKey, publicKey);
+            privateKey = null; // Owned by result now.
+            return result;
+        }
+        catch (AsnContentException e)
+        {
+            throw new CryptographicException("The private key is not a valid PKCS#8 key.", e);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(copy);
+            CryptographicOperations.ZeroMemory(privateKey);
+        }
+    }
 
-            var choice = new AsnReader(privateKey, AsnEncodingRules.DER);
+    /// <summary>
+    /// Reads a PKCS#8 key whose private key is the ML-DSA/ML-KEM CHOICE of
+    /// <c>seed [0] IMPLICIT OCTET STRING</c>, <c>expandedKey OCTET STRING</c>, or
+    /// <c>both SEQUENCE { seed, expandedKey }</c>.
+    /// </summary>
+    public static PrivateKey ReadPkcs8(ReadOnlySpan<byte> source)
+    {
+        using var info = ReadPrivateKeyInfo(source);
+        try
+        {
+            var choice = new AsnReader(info.PrivateKey, AsnEncodingRules.DER);
             Asn1Tag tag = choice.PeekTag();
             PrivateKey result;
             if (tag.HasSameClassAndValue(new Asn1Tag(TagClass.ContextSpecific, 0)))
             {
                 result = new PrivateKey(
-                    oid,
+                    info.Oid,
                     choice.ReadOctetString(new Asn1Tag(TagClass.ContextSpecific, 0)),
                     null,
-                    publicKey
+                    info.PublicKey
                 );
             }
             else if (tag.HasSameClassAndValue(Asn1Tag.PrimitiveOctetString))
             {
-                result = new PrivateKey(oid, null, choice.ReadOctetString(), publicKey);
+                result = new PrivateKey(info.Oid, null, choice.ReadOctetString(), info.PublicKey);
             }
             else
             {
                 var both = choice.ReadSequence();
                 result = new PrivateKey(
-                    oid,
+                    info.Oid,
                     both.ReadOctetString(),
                     both.ReadOctetString(),
-                    publicKey
+                    info.PublicKey
                 );
                 both.ThrowIfNotEmpty();
             }
@@ -166,17 +227,12 @@ internal static class KeyFormats
                 e
             );
         }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(copy);
-            CryptographicOperations.ZeroMemory(privateKey);
-        }
     }
 
-    /// <summary>Writes a PKCS#8 PrivateKeyInfo holding only the seed.</summary>
-    public static bool TryWritePkcs8Seed(
+    /// <summary>Writes a PKCS#8 PrivateKeyInfo whose privateKey OCTET STRING holds <paramref name="privateKey"/>.</summary>
+    public static bool TryWritePkcs8(
         string oid,
-        ReadOnlySpan<byte> seed,
+        ReadOnlySpan<byte> privateKey,
         Span<byte> destination,
         out int bytesWritten
     )
@@ -191,17 +247,37 @@ internal static class KeyFormats
                 {
                     writer.WriteObjectIdentifier(oid);
                 }
-                using (writer.PushOctetString())
-                {
-                    writer.WriteOctetString(seed, new Asn1Tag(TagClass.ContextSpecific, 0));
-                }
+                writer.WriteOctetString(privateKey);
             }
             return writer.TryEncode(destination, out bytesWritten);
         }
         finally
         {
-            // Reset zeroes the writer's buffer, which holds the seed.
+            // Reset zeroes the writer's buffer, which holds the private key.
             writer.Reset();
+        }
+    }
+
+    /// <summary>Writes a PKCS#8 PrivateKeyInfo holding only the ML-DSA/ML-KEM seed.</summary>
+    public static bool TryWritePkcs8Seed(
+        string oid,
+        ReadOnlySpan<byte> seed,
+        Span<byte> destination,
+        out int bytesWritten
+    )
+    {
+        // seed [0] IMPLICIT OCTET STRING, at most 64 bytes, so a one-byte length.
+        Span<byte> choice = stackalloc byte[2 + seed.Length];
+        try
+        {
+            choice[0] = 0x80;
+            choice[1] = (byte)seed.Length;
+            seed.CopyTo(choice[2..]);
+            return TryWritePkcs8(oid, choice, destination, out bytesWritten);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(choice);
         }
     }
 

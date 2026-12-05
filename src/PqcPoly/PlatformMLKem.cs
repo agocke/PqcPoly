@@ -6,8 +6,11 @@ namespace PqcPoly;
 /// Creates <see cref="MLKem"/> keys on any platform that has ML-KEM. Where .NET supports ML-KEM
 /// (<see cref="MLKem.IsSupported"/>), each method calls the matching static method on
 /// <see cref="MLKem"/>. Otherwise, on macOS 26 or later, it returns an <see cref="MLKem"/> backed by
-/// CryptoKit, which supports ML-KEM-768 and ML-KEM-1024. Anywhere else, every method throws
-/// <see cref="PlatformNotSupportedException"/>.
+/// CryptoKit. Anywhere else, every method throws <see cref="PlatformNotSupportedException"/>.
+/// <para>
+/// On every platform, only ML-KEM-1024 is supported, following NSA advisory PP-26-4956: other
+/// parameter sets throw <see cref="PlatformNotSupportedException"/>, even where .NET supports them.
+/// </para>
 /// </summary>
 /// <remarks>
 /// The returned keys are ordinary <see cref="MLKem"/> instances: encapsulate, decapsulate, and
@@ -21,11 +24,12 @@ public static class PlatformMLKem
 
     /// <summary>Whether this platform supports the given ML-KEM parameter set.</summary>
     public static bool IsAlgorithmSupported(MLKemAlgorithm algorithm) =>
-        MLKem.IsSupported || (CryptoKit.IsSupported && CryptoKitMLKem.Supports(algorithm));
+        AlgorithmPolicy.IsAllowed(algorithm) && IsSupported;
 
     /// <inheritdoc cref="MLKem.GenerateKey(MLKemAlgorithm)"/>
     public static MLKem GenerateKey(MLKemAlgorithm algorithm)
     {
+        AlgorithmPolicy.ThrowIfNotAllowed(algorithm);
         if (MLKem.IsSupported)
         {
             return MLKem.GenerateKey(algorithm);
@@ -37,6 +41,7 @@ public static class PlatformMLKem
     /// <inheritdoc cref="MLKem.ImportEncapsulationKey(MLKemAlgorithm, ReadOnlySpan{byte})"/>
     public static MLKem ImportEncapsulationKey(MLKemAlgorithm algorithm, ReadOnlySpan<byte> source)
     {
+        AlgorithmPolicy.ThrowIfNotAllowed(algorithm);
         if (MLKem.IsSupported)
         {
             return MLKem.ImportEncapsulationKey(algorithm, source);
@@ -48,6 +53,7 @@ public static class PlatformMLKem
     /// <inheritdoc cref="MLKem.ImportPrivateSeed(MLKemAlgorithm, ReadOnlySpan{byte})"/>
     public static MLKem ImportPrivateSeed(MLKemAlgorithm algorithm, ReadOnlySpan<byte> source)
     {
+        AlgorithmPolicy.ThrowIfNotAllowed(algorithm);
         if (MLKem.IsSupported)
         {
             return MLKem.ImportPrivateSeed(algorithm, source);
@@ -60,6 +66,7 @@ public static class PlatformMLKem
     /// <exception cref="PlatformNotSupportedException">The key would be backed by CryptoKit, which can't import expanded decapsulation keys.</exception>
     public static MLKem ImportDecapsulationKey(MLKemAlgorithm algorithm, ReadOnlySpan<byte> source)
     {
+        AlgorithmPolicy.ThrowIfNotAllowed(algorithm);
         if (MLKem.IsSupported)
         {
             return MLKem.ImportDecapsulationKey(algorithm, source);
@@ -75,11 +82,12 @@ public static class PlatformMLKem
     {
         if (MLKem.IsSupported)
         {
-            return MLKem.ImportSubjectPublicKeyInfo(source);
+            return AlgorithmPolicy.Allowed(MLKem.ImportSubjectPublicKeyInfo(source));
         }
         CryptoKit.ThrowIfUnsupported();
         var (oid, publicKey) = KeyFormats.ReadSubjectPublicKeyInfo(source);
         var algorithm = KeyFormats.MLKemAlgorithmFromOid(oid);
+        AlgorithmPolicy.ThrowIfNotAllowed(algorithm);
         if (publicKey.Length != algorithm.EncapsulationKeySizeInBytes)
         {
             throw new CryptographicException("The public key has the wrong length.");
@@ -93,10 +101,11 @@ public static class PlatformMLKem
     {
         if (MLKem.IsSupported)
         {
-            return MLKem.ImportPkcs8PrivateKey(source);
+            return AlgorithmPolicy.Allowed(MLKem.ImportPkcs8PrivateKey(source));
         }
         CryptoKit.ThrowIfUnsupported();
         using var key = KeyFormats.ReadPkcs8(source);
+        AlgorithmPolicy.ThrowIfNotAllowed(KeyFormats.MLKemAlgorithmFromOid(key.Oid));
         return CryptoKitMLKem.FromPkcs8(key);
     }
 
@@ -106,7 +115,7 @@ public static class PlatformMLKem
     {
         if (MLKem.IsSupported)
         {
-            return MLKem.ImportFromPem(source);
+            return AlgorithmPolicy.Allowed(MLKem.ImportFromPem(source));
         }
         CryptoKit.ThrowIfUnsupported();
         var (label, der) = KeyFormats.ReadPem(source);

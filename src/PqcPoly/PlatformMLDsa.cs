@@ -6,8 +6,11 @@ namespace PqcPoly;
 /// Creates <see cref="MLDsa"/> keys on any platform that has ML-DSA. Where .NET supports ML-DSA
 /// (<see cref="MLDsa.IsSupported"/>), each method calls the matching static method on
 /// <see cref="MLDsa"/>. Otherwise, on macOS 26 or later, it returns an <see cref="MLDsa"/> backed by
-/// CryptoKit, which supports ML-DSA-65 and ML-DSA-87. Anywhere else, every method throws
-/// <see cref="PlatformNotSupportedException"/>.
+/// CryptoKit. Anywhere else, every method throws <see cref="PlatformNotSupportedException"/>.
+/// <para>
+/// On every platform, only ML-DSA-87 is supported, following NSA advisory PP-26-4956: other
+/// parameter sets throw <see cref="PlatformNotSupportedException"/>, even where .NET supports them.
+/// </para>
 /// </summary>
 /// <remarks>
 /// The returned keys are ordinary <see cref="MLDsa"/> instances: sign, verify, and export through
@@ -21,11 +24,12 @@ public static class PlatformMLDsa
 
     /// <summary>Whether this platform supports the given ML-DSA parameter set.</summary>
     public static bool IsAlgorithmSupported(MLDsaAlgorithm algorithm) =>
-        MLDsa.IsSupported || (CryptoKit.IsSupported && CryptoKitMLDsa.Supports(algorithm));
+        AlgorithmPolicy.IsAllowed(algorithm) && IsSupported;
 
     /// <inheritdoc cref="MLDsa.GenerateKey(MLDsaAlgorithm)"/>
     public static MLDsa GenerateKey(MLDsaAlgorithm algorithm)
     {
+        AlgorithmPolicy.ThrowIfNotAllowed(algorithm);
         if (MLDsa.IsSupported)
         {
             return MLDsa.GenerateKey(algorithm);
@@ -37,6 +41,7 @@ public static class PlatformMLDsa
     /// <inheritdoc cref="MLDsa.ImportMLDsaPublicKey(MLDsaAlgorithm, ReadOnlySpan{byte})"/>
     public static MLDsa ImportMLDsaPublicKey(MLDsaAlgorithm algorithm, ReadOnlySpan<byte> source)
     {
+        AlgorithmPolicy.ThrowIfNotAllowed(algorithm);
         if (MLDsa.IsSupported)
         {
             return MLDsa.ImportMLDsaPublicKey(algorithm, source);
@@ -48,6 +53,7 @@ public static class PlatformMLDsa
     /// <inheritdoc cref="MLDsa.ImportMLDsaPrivateSeed(MLDsaAlgorithm, ReadOnlySpan{byte})"/>
     public static MLDsa ImportMLDsaPrivateSeed(MLDsaAlgorithm algorithm, ReadOnlySpan<byte> source)
     {
+        AlgorithmPolicy.ThrowIfNotAllowed(algorithm);
         if (MLDsa.IsSupported)
         {
             return MLDsa.ImportMLDsaPrivateSeed(algorithm, source);
@@ -60,6 +66,7 @@ public static class PlatformMLDsa
     /// <exception cref="PlatformNotSupportedException">The key would be backed by CryptoKit, which can't import expanded private keys.</exception>
     public static MLDsa ImportMLDsaPrivateKey(MLDsaAlgorithm algorithm, ReadOnlySpan<byte> source)
     {
+        AlgorithmPolicy.ThrowIfNotAllowed(algorithm);
         if (MLDsa.IsSupported)
         {
             return MLDsa.ImportMLDsaPrivateKey(algorithm, source);
@@ -75,11 +82,12 @@ public static class PlatformMLDsa
     {
         if (MLDsa.IsSupported)
         {
-            return MLDsa.ImportSubjectPublicKeyInfo(source);
+            return AlgorithmPolicy.Allowed(MLDsa.ImportSubjectPublicKeyInfo(source));
         }
         CryptoKit.ThrowIfUnsupported();
         var (oid, publicKey) = KeyFormats.ReadSubjectPublicKeyInfo(source);
         var algorithm = KeyFormats.MLDsaAlgorithmFromOid(oid);
+        AlgorithmPolicy.ThrowIfNotAllowed(algorithm);
         if (publicKey.Length != algorithm.PublicKeySizeInBytes)
         {
             throw new CryptographicException("The public key has the wrong length.");
@@ -93,10 +101,11 @@ public static class PlatformMLDsa
     {
         if (MLDsa.IsSupported)
         {
-            return MLDsa.ImportPkcs8PrivateKey(source);
+            return AlgorithmPolicy.Allowed(MLDsa.ImportPkcs8PrivateKey(source));
         }
         CryptoKit.ThrowIfUnsupported();
         using var key = KeyFormats.ReadPkcs8(source);
+        AlgorithmPolicy.ThrowIfNotAllowed(KeyFormats.MLDsaAlgorithmFromOid(key.Oid));
         return CryptoKitMLDsa.FromPkcs8(key);
     }
 
@@ -106,7 +115,7 @@ public static class PlatformMLDsa
     {
         if (MLDsa.IsSupported)
         {
-            return MLDsa.ImportFromPem(source);
+            return AlgorithmPolicy.Allowed(MLDsa.ImportFromPem(source));
         }
         CryptoKit.ThrowIfUnsupported();
         var (label, der) = KeyFormats.ReadPem(source);

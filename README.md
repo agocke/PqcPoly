@@ -15,22 +15,41 @@ bool valid = publicKey.VerifyData(data, signature, context);
 
 using MLKem kem = PlatformMLKem.ImportFromPem(peerPublicKeyPem);
 kem.Encapsulate(out byte[] ciphertext, out byte[] sharedSecret);
+
+using CompositeMLDsa hybrid = PlatformCompositeMLDsa.GenerateKey(CompositeMLDsaAlgorithm.MLDsa87WithECDsaP384);
 ```
 
-`PlatformMLDsa` and `PlatformMLKem` mirror the static factory methods on `MLDsa` and `MLKem`.
-Everything else goes through the regular `MLDsa`/`MLKem` API. Once .NET supports macOS, replace
-`PlatformMLDsa.` with `MLDsa.` and drop the package.
+`PlatformMLDsa`, `PlatformMLKem`, and `PlatformCompositeMLDsa` mirror the static factory methods on
+`MLDsa`, `MLKem`, and `CompositeMLDsa`. Everything else goes through the regular .NET API.
+
+## Supported algorithms
+
+PqcPoly supports only the algorithms that NSA advisory PP-26-4956 (December 2026) doesn't flag:
+
+- ML-DSA-87 and ML-KEM-1024, the CNSA 2.0 parameter sets
+- Composite ML-DSA pairing ML-DSA-87 with ECDSA P-384 or P-521 (`MLDsa87WithECDsaP384`,
+  `MLDsa87WithECDsaP521`)
+
+This applies on every platform. Other parameter sets (ML-DSA-44 and -65, ML-KEM-512 and -768, and
+the other composite algorithms) throw `PlatformNotSupportedException`, even where .NET supports
+them, and `IsAlgorithmSupported` returns false for them.
 
 ## Platform support
 
-| Platform | Backend | ML-DSA | ML-KEM |
-|---|---|---|---|
-| Windows with PQC in CNG | BCL | 44, 65, 87 | 512, 768, 1024 |
-| Linux with OpenSSL 3.5+ | BCL | 44, 65, 87 | 512, 768, 1024 |
-| macOS 26+ | CryptoKit | 65, 87 | 768, 1024 |
+| Platform | ML-DSA-87 and ML-KEM-1024 | Composite ML-DSA |
+|---|---|---|
+| Windows with PQC in CNG | BCL | BCL |
+| Linux with OpenSSL 3.5+ | BCL | BCL |
+| macOS 26+ | CryptoKit | PqcPoly, over CryptoKit ML-DSA |
 
 Elsewhere, including older macOS, `IsSupported` is false and the factories throw
-`PlatformNotSupportedException`. Use `IsAlgorithmSupported` to check a specific parameter set.
+`PlatformNotSupportedException`.
+
+Where .NET doesn't support Composite ML-DSA but `PlatformMLDsa` supports ML-DSA, PqcPoly builds it
+from a `PlatformMLDsa` key and an `ECDsa` key. It follows .NET's own implementation
+(draft-ietf-lamps-pq-composite-sigs-12), and is tested against the IETF test vectors and against
+.NET's implementation, so keys and signatures are interchangeable. `CompositeMLDsa` is experimental
+in .NET (`SYSLIB5006`), and so is `PlatformCompositeMLDsa`.
 
 ### CryptoKit limitations
 
