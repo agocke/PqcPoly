@@ -59,13 +59,18 @@ CryptoKit holds private keys as seeds and only does pure ML-DSA. So on macOS:
   (`ExportMLDsaPrivateKey`, `ExportDecapsulationKey`), throws `PlatformNotSupportedException`.
   PKCS#8 keys in the "both" form (seed and expanded key, as OpenSSL writes by default) work. The
   seed is what's used. The parts of the expanded key that can be checked against it are: rho for
-  ML-DSA, and the encapsulation key and z for ML-KEM. A OneAsymmetricKey (PKCS#8 v2) public key
-  must match the seed.
+  ML-DSA, and the encapsulation key and z for ML-KEM.
 - HashML-DSA (`SignPreHash`) and external mu (`SignMu`) throw `PlatformNotSupportedException`.
 - Encrypted PKCS#8 can be exported but not imported.
 
 PqcPoly does the FIPS 203 encapsulation key modulus check itself, because CryptoKit only checks
 the key's length.
+
+Where PqcPoly handles keys itself, .NET still decodes and encodes them: SubjectPublicKeyInfo with
+`PublicKey`, PKCS#8 with `Pkcs8PrivateKeyInfo` (System.Security.Cryptography.Pkcs), and the ECDSA
+part of a Composite ML-DSA key with `ECDsa`. They accept the same keys as .NET's own import methods.
+The only format PqcPoly reads itself is the ML-DSA/ML-KEM private key inside PKCS#8 (seed,
+expanded key, or both), because .NET only reads it where it supports the algorithm.
 
 ## Native AOT
 

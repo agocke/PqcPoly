@@ -300,6 +300,21 @@ public sealed class CompositeMLDsaTests
         Assert.ThrowsAny<CryptographicException>(() =>
             ImportPublicKey(backend, algorithm, otherKey.ExportCompositeMLDsaPublicKey())
         );
+        // An ECPrivateKey that includes its public key, as ECDsa.ExportECPrivateKey writes.
+        using var ecdsa = ECDsa.Create(
+            algorithm == P384 ? ECCurve.NamedCurves.nistP384 : ECCurve.NamedCurves.nistP521
+        );
+        Assert.ThrowsAny<CryptographicException>(() =>
+            ImportPrivateKey(
+                backend,
+                algorithm,
+                [.. privateKey[..32], .. ecdsa.ExportECPrivateKey()]
+            )
+        );
+        // An ECPrivateKey with trailing data.
+        Assert.ThrowsAny<CryptographicException>(() =>
+            ImportPrivateKey(backend, algorithm, [.. privateKey, 0])
+        );
         // An ML-DSA key isn't a Composite ML-DSA key.
         using var mldsa = PlatformMLDsa.GenerateKey(MLDsaAlgorithm.MLDsa87);
         Assert.ThrowsAny<CryptographicException>(() =>
@@ -319,23 +334,23 @@ public sealed class CompositeMLDsaTests
         Assert.ThrowsAny<CryptographicException>(() => pub.ExportPkcs8PrivateKey());
     }
 
-    /// <summary>A OneAsymmetricKey (PKCS#8 v2) public key must belong to the private key.</summary>
-    [Fact]
-    public void Pkcs8V2PublicKeyMustMatch()
+    /// <summary>
+    /// Like .NET's own import, both backends reject a OneAsymmetricKey (PKCS#8 v2) that carries a
+    /// public key.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Algorithms))]
+    public void RejectsPkcs8V2PublicKey(string name, Backend backend)
     {
-        Require("P384", Backend.Managed);
-        using var a = ManagedCompositeMLDsa.Generate(P384);
-        using var b = ManagedCompositeMLDsa.Generate(P384);
-        const string oid = "1.3.6.1.5.5.7.6.49";
-        var sk = a.ExportCompositeMLDsaPrivateKey();
-
-        using var key = ManagedCompositeMLDsa.FromPkcs8(
-            Pkcs8V2(oid, sk, a.ExportCompositeMLDsaPublicKey())
+        var algorithm = Require(name, backend);
+        using var key = Generate(backend, algorithm);
+        var oid = algorithm == P384 ? "1.3.6.1.5.5.7.6.49" : "1.3.6.1.5.5.7.6.54";
+        var encoded = Pkcs8V2(
+            oid,
+            key.ExportCompositeMLDsaPrivateKey(),
+            key.ExportCompositeMLDsaPublicKey()
         );
-        Assert.Equal(a.ExportCompositeMLDsaPublicKey(), key.ExportCompositeMLDsaPublicKey());
-        Assert.ThrowsAny<CryptographicException>(() =>
-            ManagedCompositeMLDsa.FromPkcs8(Pkcs8V2(oid, sk, b.ExportCompositeMLDsaPublicKey()))
-        );
+        Assert.ThrowsAny<CryptographicException>(() => ImportPkcs8(backend, encoded));
     }
 
     private static byte[] Pkcs8V2(string oid, byte[] privateKey, byte[] publicKey)

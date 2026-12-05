@@ -209,27 +209,20 @@ public sealed class MLKemTests
     }
 
     /// <summary>
-    /// A OneAsymmetricKey (PKCS#8 v2) imports when its public key belongs to its seed, and is
-    /// rejected when it doesn't. Only the CryptoKit backend's parsing is ours to test.
+    /// Like .NET's own import, every backend rejects a OneAsymmetricKey (PKCS#8 v2) that carries a
+    /// public key.
     /// </summary>
     [Fact]
-    public void Pkcs8V2PublicKeyMustMatchSeed()
+    public void RejectsPkcs8V2PublicKey()
     {
-        Assert.SkipWhen(MLKem.IsSupported, "The BCL parses PKCS#8 here");
-        var algorithm = Require("ML-KEM-1024");
-        var bcParams = BcParams(algorithm);
-        var a = MLKemPrivateKeyParameters.FromSeed(bcParams, RandomNumberGenerator.GetBytes(64));
-        var b = MLKemPrivateKeyParameters.FromSeed(bcParams, RandomNumberGenerator.GetBytes(64));
-        const string oid = "2.16.840.1.101.3.4.4.3";
-
-        using var key = PlatformMLKem.ImportPkcs8PrivateKey(
-            MLDsaTests.Pkcs8V2(oid, a.GetSeed(), a.GetPublicKeyEncoded())
+        using var key = PlatformMLKem.GenerateKey(Require("ML-KEM-1024"));
+        var encoded = MLDsaTests.Pkcs8V2(
+            "2.16.840.1.101.3.4.4.3",
+            key.ExportPrivateSeed(),
+            key.ExportEncapsulationKey()
         );
-        Assert.Equal(a.GetPublicKeyEncoded(), key.ExportEncapsulationKey());
         Assert.ThrowsAny<CryptographicException>(() =>
-            PlatformMLKem.ImportPkcs8PrivateKey(
-                MLDsaTests.Pkcs8V2(oid, a.GetSeed(), b.GetPublicKeyEncoded())
-            )
+            PlatformMLKem.ImportPkcs8PrivateKey(encoded)
         );
     }
 

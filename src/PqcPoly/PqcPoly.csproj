@@ -12,6 +12,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.Pkcs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="PqcPoly.Tests" />
     <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
     <None Include="buildTransitive/PqcPoly.targets" Pack="true" PackagePath="buildTransitive/" />

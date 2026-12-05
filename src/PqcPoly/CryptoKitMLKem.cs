@@ -11,7 +11,7 @@ internal sealed class CryptoKitMLKem : MLKem
 {
     private readonly int _alg;
     private readonly byte[] _publicKey;
-    private readonly byte[]? _seed;
+    private readonly byte[]? _seed; // A SecretArray, zeroed by Dispose.
 
     private CryptoKitMLKem(MLKemAlgorithm algorithm, byte[] publicKey, byte[]? seed)
         : base(algorithm)
@@ -24,7 +24,7 @@ internal sealed class CryptoKitMLKem : MLKem
     public static CryptoKitMLKem Generate(MLKemAlgorithm algorithm)
     {
         int alg = AlgorithmId(algorithm);
-        var seed = new byte[algorithm.PrivateSeedSizeInBytes];
+        var seed = SecretArray.Allocate(algorithm.PrivateSeedSizeInBytes);
         var publicKey = new byte[algorithm.EncapsulationKeySizeInBytes];
         CryptoKit.Check(
             CryptoKit.MLKemGenerate(alg, seed, seed.Length, publicKey, publicKey.Length)
@@ -40,7 +40,7 @@ internal sealed class CryptoKitMLKem : MLKem
         CryptoKit.Check(
             CryptoKit.MLKemPublicKey(alg, seed, seed.Length, publicKey, publicKey.Length)
         );
-        return new CryptoKitMLKem(algorithm, publicKey, seed.ToArray());
+        return new CryptoKitMLKem(algorithm, publicKey, SecretArray.Copy(seed));
     }
 
     /// <summary>
@@ -81,43 +81,41 @@ internal sealed class CryptoKitMLKem : MLKem
     }
 
     /// <summary>
-    /// Imports a PKCS#8 key. CryptoKit needs the seed. When the key also carries the expanded form,
-    /// the encapsulation key and z inside it must match the seed.
+    /// Imports the private key from a PKCS#8 key. CryptoKit needs the seed. When the key also
+    /// carries the expanded form, the encapsulation key and z inside it must match the seed.
     /// </summary>
-    public static CryptoKitMLKem FromPkcs8(KeyFormats.PrivateKey key)
+    public static CryptoKitMLKem FromPkcs8(
+        MLKemAlgorithm algorithm,
+        ReadOnlyMemory<byte> privateKey
+    )
     {
-        var algorithm = KeyFormats.MLKemAlgorithmFromOid(key.Oid);
-        if (key.Seed is null)
+        var (seed, expanded) = KeyFormats.ReadSeedOrExpandedKey(privateKey);
+        if (seed is not { } s)
         {
             throw new PlatformNotSupportedException(
                 "CryptoKit can only import ML-KEM private keys that include the seed."
             );
         }
-        if (key.Seed.Length != algorithm.PrivateSeedSizeInBytes)
+        if (s.Length != algorithm.PrivateSeedSizeInBytes)
         {
             throw new CryptographicException("The private key's seed has the wrong length.");
         }
-        var result = FromSeed(algorithm, key.Seed);
+        var result = FromSeed(algorithm, s.Span);
         // dk = dk_pke || ek || H(ek) || z (FIPS 203, Algorithm 16), and the seed is d || z. The ek
         // and z parts are checked against the seed; dk_pke can't be without CryptoKit's dk.
         int ekLength = result._publicKey.Length;
-        bool expandedMatches =
-            key.ExpandedKey is not { } expanded
-            || (
-                expanded.Length == algorithm.DecapsulationKeySizeInBytes
-                && expanded
-                    .AsSpan(expanded.Length - ekLength - 64, ekLength)
-                    .SequenceEqual(result._publicKey)
-                && expanded.AsSpan(^32).SequenceEqual(key.Seed.AsSpan(32))
-            );
-        bool publicKeyMatches =
-            key.PublicKey is not { } publicKey
-            || publicKey.AsSpan().SequenceEqual(result._publicKey);
-        if (!expandedMatches || !publicKeyMatches)
+        if (
+            expanded is { } e
+            && !(
+                e.Length == algorithm.DecapsulationKeySizeInBytes
+                && e.Span.Slice(e.Length - ekLength - 64, ekLength).SequenceEqual(result._publicKey)
+                && e.Span[^32..].SequenceEqual(s.Span[32..])
+            )
+        )
         {
             result.Dispose();
             throw new CryptographicException(
-                "The ML-KEM private key's seed doesn't match its expanded key or public key."
+                "The ML-KEM private key's seed doesn't match its expanded key."
             );
         }
         return result;

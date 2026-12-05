@@ -105,8 +105,9 @@ public static class PlatformMLDsa
         }
         CryptoKit.ThrowIfUnsupported();
         using var key = KeyFormats.ReadPkcs8(source);
-        AlgorithmPolicy.ThrowIfNotAllowed(KeyFormats.MLDsaAlgorithmFromOid(key.Oid));
-        return CryptoKitMLDsa.FromPkcs8(key);
+        var algorithm = KeyFormats.MLDsaAlgorithmFromOid(key.Oid);
+        AlgorithmPolicy.ThrowIfNotAllowed(algorithm);
+        return CryptoKitMLDsa.FromPkcs8(algorithm, key.PrivateKey);
     }
 
     /// <inheritdoc cref="MLDsa.ImportFromPem(ReadOnlySpan{char})"/>

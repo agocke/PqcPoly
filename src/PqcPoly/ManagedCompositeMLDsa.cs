@@ -130,24 +130,28 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
                 "The private key is the wrong size for the algorithm."
             );
         }
-        byte[] d = ReadECPrivateKey(p, source[seedSize..]);
+        var mldsa = PlatformMLDsa.ImportMLDsaPrivateSeed(s_mldsa, source[..seedSize]);
+        var ecdsa = ECDsa.Create();
+        var key = new ManagedCompositeMLDsa(p, mldsa, ecdsa);
         try
         {
-            var mldsa = PlatformMLDsa.ImportMLDsaPrivateSeed(s_mldsa, source[..seedSize]);
-            try
+            ecdsa.ImportECPrivateKey(source[seedSize..], out _);
+            // .NET's ECPrivateKey decoder also accepts other curves and an included public key.
+            // Composite ML-DSA, like .NET's implementation of it, allows only
+            // ECPrivateKey { 1, D, [0] curve }, which is what the key exports: so it must export
+            // exactly what was imported.
+            if (!key.ExportsPrivateKey(source))
             {
-                var ecdsa = ECDsa.Create(new ECParameters { Curve = p.Curve, D = d });
-                return new ManagedCompositeMLDsa(p, mldsa, ecdsa);
+                throw new CryptographicException(
+                    "The ECDSA private key is not a valid ECPrivateKey for the algorithm."
+                );
             }
-            catch
-            {
-                mldsa.Dispose();
-                throw;
-            }
+            return key;
         }
-        finally
+        catch
         {
-            CryptographicOperations.ZeroMemory(d);
+            key.Dispose();
+            throw;
         }
     }
 
@@ -157,23 +161,13 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
         return FromPublicKey(KeyFormats.CompositeMLDsaAlgorithmFromOid(oid), publicKey);
     }
 
-    /// <summary>Imports a PKCS#8 key. A version 2 public key must match the private key.</summary>
     public static ManagedCompositeMLDsa FromPkcs8(ReadOnlySpan<byte> source)
     {
-        using var info = KeyFormats.ReadPrivateKeyInfo(source);
-        var key = FromPrivateKey(
-            KeyFormats.CompositeMLDsaAlgorithmFromOid(info.Oid),
-            info.PrivateKey
+        using var key = KeyFormats.ReadPkcs8(source);
+        return FromPrivateKey(
+            KeyFormats.CompositeMLDsaAlgorithmFromOid(key.Oid),
+            key.PrivateKey.Span
         );
-        if (
-            info.PublicKey is { } publicKey
-            && !publicKey.AsSpan().SequenceEqual(key.ExportCompositeMLDsaPublicKey())
-        )
-        {
-            key.Dispose();
-            throw new CryptographicException("The private key doesn't match its public key.");
-        }
-        return key;
     }
 
     protected override int SignDataCore(
@@ -233,8 +227,11 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
     {
         int seedSize = s_mldsa.PrivateSeedSizeInBytes;
         _mldsa.ExportMLDsaPrivateSeed(destination[..seedSize]);
+        // ExportParameters returns D in an ordinary array, which is zeroed below.
         var parameters = _ecdsa.ExportParameters(includePrivateParameters: true);
-        var writer = new AsnWriter(AsnEncodingRules.DER);
+        // Room for the whole ECPrivateKey (82 bytes for P-521) up front, so the buffer is never
+        // reallocated, which would leave a copy of D behind.
+        var writer = new AsnWriter(AsnEncodingRules.DER, initialCapacity: 128);
         try
         {
             // ECPrivateKey ::= SEQUENCE { version 1, privateKey OCTET STRING, parameters [0] curve }
@@ -265,14 +262,13 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
         out int bytesWritten
     )
     {
-        // The seed plus an ECPrivateKey: under 128 bytes for P-521, the largest curve.
-        Span<byte> privateKey = stackalloc byte[256];
+        byte[] privateKey = SecretArray.Allocate(MaxPrivateKeySize);
         try
         {
             int size = ExportCompositeMLDsaPrivateKeyCore(privateKey);
             return KeyFormats.TryWritePkcs8(
                 _p.Oid,
-                privateKey[..size],
+                privateKey.AsMemory(0, size),
                 destination,
                 out bytesWritten
             );
@@ -280,6 +276,23 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
         finally
         {
             CryptographicOperations.ZeroMemory(privateKey);
+        }
+    }
+
+    // The seed plus an ECPrivateKey: under 128 bytes for P-521, the largest curve.
+    private const int MaxPrivateKeySize = 256;
+
+    private bool ExportsPrivateKey(ReadOnlySpan<byte> expected)
+    {
+        Span<byte> exported = stackalloc byte[MaxPrivateKeySize];
+        try
+        {
+            int size = ExportCompositeMLDsaPrivateKeyCore(exported);
+            return CryptographicOperations.FixedTimeEquals(exported[..size], expected);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(exported);
         }
     }
 
@@ -309,48 +322,5 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
         context.CopyTo(rest);
         SHA512.HashData(data, rest[context.Length..]);
         return message;
-    }
-
-    /// <summary>Reads an ECPrivateKey for <paramref name="p"/>'s curve and returns its private key.</summary>
-    private static byte[] ReadECPrivateKey(Parameters p, ReadOnlySpan<byte> source)
-    {
-        byte[] copy = source.ToArray();
-        try
-        {
-            var reader = new AsnReader(copy, AsnEncodingRules.DER);
-            var key = reader.ReadSequence();
-            reader.ThrowIfNotEmpty();
-            if (!key.TryReadInt32(out int version) || version != 1)
-            {
-                throw new CryptographicException("Unsupported ECPrivateKey version.");
-            }
-            byte[] d = key.ReadOctetString();
-            var curve = key.ReadSequence(
-                new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)
-            );
-            string curveOid = curve.ReadObjectIdentifier();
-            curve.ThrowIfNotEmpty();
-            // A Composite ML-DSA private key omits the ECPrivateKey's public key, so nothing may follow.
-            key.ThrowIfNotEmpty();
-            if (d.Length != p.FieldSize || curveOid != p.CurveOid)
-            {
-                CryptographicOperations.ZeroMemory(d);
-                throw new CryptographicException(
-                    "The ECDSA private key doesn't match the algorithm."
-                );
-            }
-            return d;
-        }
-        catch (AsnContentException e)
-        {
-            throw new CryptographicException(
-                "The ECDSA private key is not a valid ECPrivateKey.",
-                e
-            );
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(copy);
-        }
     }
 }

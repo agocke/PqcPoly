@@ -105,8 +105,9 @@ public static class PlatformMLKem
         }
         CryptoKit.ThrowIfUnsupported();
         using var key = KeyFormats.ReadPkcs8(source);
-        AlgorithmPolicy.ThrowIfNotAllowed(KeyFormats.MLKemAlgorithmFromOid(key.Oid));
-        return CryptoKitMLKem.FromPkcs8(key);
+        var algorithm = KeyFormats.MLKemAlgorithmFromOid(key.Oid);
+        AlgorithmPolicy.ThrowIfNotAllowed(algorithm);
+        return CryptoKitMLKem.FromPkcs8(algorithm, key.PrivateKey);
     }
 
     /// <inheritdoc cref="MLKem.ImportFromPem(ReadOnlySpan{char})"/>

@@ -1,35 +1,21 @@
 using System.Formats.Asn1;
 using System.Security.Cryptography;
+using System.Security.Cryptography.Pkcs;
+using System.Security.Cryptography.X509Certificates;
 
 namespace PqcPoly;
 
 /// <summary>
-/// SubjectPublicKeyInfo and PKCS#8 encodings for ML-DSA (RFC 9881) and ML-KEM (RFC 9935), for
-/// platforms where the BCL's own import methods throw PlatformNotSupportedException.
+/// Key encodings for the backends that .NET's own import and export methods don't cover: CryptoKit
+/// ML-DSA and ML-KEM, and the managed Composite ML-DSA. The containers (SubjectPublicKeyInfo,
+/// PKCS#8, PEM) are decoded and encoded by .NET. The only format read here is the ML-DSA/ML-KEM
+/// private key inside PKCS#8 (RFC 9881, RFC 9935), because .NET only decodes it where it supports
+/// the algorithm.
 /// </summary>
 internal static class KeyFormats
 {
     public const string PublicKeyLabel = "PUBLIC KEY";
     public const string PrivateKeyLabel = "PRIVATE KEY";
-
-    /// <summary>
-    /// A parsed PKCS#8 ML-DSA/ML-KEM private key. Either or both of Seed and ExpandedKey are set.
-    /// PublicKey is the optional public key of a version 2 (OneAsymmetricKey) encoding. Dispose
-    /// zeroes the private key material.
-    /// </summary>
-    public sealed record PrivateKey(
-        string Oid,
-        byte[]? Seed,
-        byte[]? ExpandedKey,
-        byte[]? PublicKey
-    ) : IDisposable
-    {
-        public void Dispose()
-        {
-            CryptographicOperations.ZeroMemory(Seed);
-            CryptographicOperations.ZeroMemory(ExpandedKey);
-        }
-    }
 
     public static string Oid(MLDsaAlgorithm algorithm) =>
         algorithm == MLDsaAlgorithm.MLDsa44 ? "2.16.840.1.101.3.4.3.17"
@@ -91,174 +77,121 @@ internal static class KeyFormats
             ),
         };
 
-    /// <summary>Reads a SubjectPublicKeyInfo, returning the algorithm OID and the raw public key.</summary>
+    /// <summary>
+    /// Reads a SubjectPublicKeyInfo with .NET's decoder, returning the algorithm OID and the raw
+    /// public key.
+    /// </summary>
     public static (string Oid, byte[] PublicKey) ReadSubjectPublicKeyInfo(ReadOnlySpan<byte> source)
     {
-        try
+        PublicKey key = PublicKey.CreateFromSubjectPublicKeyInfo(source, out int bytesRead);
+        if (bytesRead != source.Length)
         {
-            var reader = new AsnReader(source.ToArray(), AsnEncodingRules.DER);
-            var spki = reader.ReadSequence();
-            reader.ThrowIfNotEmpty();
-            string oid = ReadAlgorithmIdentifier(spki);
-            byte[] key = spki.ReadBitString(out int unusedBits);
-            spki.ThrowIfNotEmpty();
-            if (unusedBits != 0)
-            {
-                throw new CryptographicException("The public key is not a whole number of bytes.");
-            }
-            return (oid, key);
+            throw new CryptographicException("Unexpected data follows the SubjectPublicKeyInfo.");
         }
-        catch (AsnContentException e)
-        {
-            throw new CryptographicException(
-                "The public key is not a valid SubjectPublicKeyInfo.",
-                e
-            );
-        }
+        ThrowIfParameters(key.EncodedParameters?.RawData);
+        return (key.Oid.Value!, key.EncodedKeyValue.RawData);
     }
 
     /// <summary>
-    /// A PKCS#8 key's algorithm OID, the contents of its privateKey OCTET STRING, and the public key
-    /// of a version 2 (OneAsymmetricKey) encoding, if present. Dispose zeroes PrivateKey.
+    /// A PKCS#8 key decoded by .NET's <see cref="Pkcs8PrivateKeyInfo"/>. PrivateKey is a slice of a
+    /// pinned copy of the encoded key, which Dispose zeroes.
     /// </summary>
-    public sealed record PrivateKeyInfo(string Oid, byte[] PrivateKey, byte[]? PublicKey)
+    public sealed class Pkcs8Key(byte[] encoded, string oid, ReadOnlyMemory<byte> privateKey)
         : IDisposable
     {
-        public void Dispose() => CryptographicOperations.ZeroMemory(PrivateKey);
+        public string Oid { get; } = oid;
+        public ReadOnlyMemory<byte> PrivateKey { get; } = privateKey;
+
+        public void Dispose() => CryptographicOperations.ZeroMemory(encoded);
     }
 
-    /// <summary>
-    /// Reads a PKCS#8 PrivateKeyInfo (version 1) or OneAsymmetricKey (version 2, RFC 5958).
-    /// </summary>
-    public static PrivateKeyInfo ReadPrivateKeyInfo(ReadOnlySpan<byte> source)
+    public static Pkcs8Key ReadPkcs8(ReadOnlySpan<byte> source)
     {
-        byte[] copy = source.ToArray();
-        byte[]? privateKey = null;
+        byte[] encoded = SecretArray.Copy(source);
         try
         {
-            var reader = new AsnReader(copy, AsnEncodingRules.DER);
-            var info = reader.ReadSequence();
-            reader.ThrowIfNotEmpty();
-            // Version 0 is PKCS#8 v1; version 1 is OneAsymmetricKey (v2), which may add a public key.
-            if (!info.TryReadInt32(out int version) || version is not (0 or 1))
+            // skipCopy: PrivateKeyBytes is a slice of encoded, so the key isn't copied again.
+            var info = Pkcs8PrivateKeyInfo.Decode(encoded, out int bytesRead, skipCopy: true);
+            if (bytesRead != encoded.Length)
             {
-                throw new CryptographicException("Unsupported PKCS#8 version.");
+                throw new CryptographicException("Unexpected data follows the PKCS#8 key.");
             }
-            string oid = ReadAlgorithmIdentifier(info);
-            privateKey = info.ReadOctetString();
-            // Attributes are allowed and ignored. Nothing else may follow but a v2 public key.
-            var attributesTag = new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true);
-            if (info.HasData && info.PeekTag() == attributesTag)
-            {
-                info.ReadEncodedValue();
-            }
-            byte[]? publicKey = null;
-            var publicKeyTag = new Asn1Tag(TagClass.ContextSpecific, 1);
-            if (version == 1 && info.HasData && info.PeekTag().HasSameClassAndValue(publicKeyTag))
-            {
-                publicKey = info.ReadBitString(out int unusedBits, publicKeyTag);
-                if (unusedBits != 0)
-                {
-                    throw new CryptographicException(
-                        "The public key is not a whole number of bytes."
-                    );
-                }
-            }
-            info.ThrowIfNotEmpty();
-            var result = new PrivateKeyInfo(oid, privateKey, publicKey);
-            privateKey = null; // Owned by result now.
-            return result;
+            ThrowIfParameters(info.AlgorithmParameters?.ToArray());
+            return new Pkcs8Key(encoded, info.AlgorithmId.Value!, info.PrivateKeyBytes);
         }
-        catch (AsnContentException e)
+        catch
         {
-            throw new CryptographicException("The private key is not a valid PKCS#8 key.", e);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(copy);
-            CryptographicOperations.ZeroMemory(privateKey);
+            CryptographicOperations.ZeroMemory(encoded);
+            throw;
         }
     }
 
     /// <summary>
-    /// Reads a PKCS#8 key whose private key is the ML-DSA/ML-KEM CHOICE of
+    /// Reads the ML-DSA/ML-KEM private key from a PKCS#8 key: the CHOICE of
     /// <c>seed [0] IMPLICIT OCTET STRING</c>, <c>expandedKey OCTET STRING</c>, or
-    /// <c>both SEQUENCE { seed, expandedKey }</c>.
+    /// <c>both SEQUENCE { seed OCTET STRING, expandedKey OCTET STRING }</c>. The results are slices
+    /// of <paramref name="privateKey"/>.
     /// </summary>
-    public static PrivateKey ReadPkcs8(ReadOnlySpan<byte> source)
+    public static (
+        ReadOnlyMemory<byte>? Seed,
+        ReadOnlyMemory<byte>? ExpandedKey
+    ) ReadSeedOrExpandedKey(ReadOnlyMemory<byte> privateKey)
     {
-        using var info = ReadPrivateKeyInfo(source);
         try
         {
-            var choice = new AsnReader(info.PrivateKey, AsnEncodingRules.DER);
-            Asn1Tag tag = choice.PeekTag();
-            PrivateKey result;
-            if (tag.HasSameClassAndValue(new Asn1Tag(TagClass.ContextSpecific, 0)))
+            var reader = new AsnReader(privateKey, AsnEncodingRules.DER);
+            var seedTag = new Asn1Tag(TagClass.ContextSpecific, 0);
+            Asn1Tag tag = reader.PeekTag();
+            ReadOnlyMemory<byte>? seed = null;
+            ReadOnlyMemory<byte>? expandedKey = null;
+            if (tag.HasSameClassAndValue(seedTag))
             {
-                result = new PrivateKey(
-                    info.Oid,
-                    choice.ReadOctetString(new Asn1Tag(TagClass.ContextSpecific, 0)),
-                    null,
-                    info.PublicKey
-                );
+                seed = ReadOctetString(reader, seedTag);
             }
             else if (tag.HasSameClassAndValue(Asn1Tag.PrimitiveOctetString))
             {
-                result = new PrivateKey(info.Oid, null, choice.ReadOctetString(), info.PublicKey);
+                expandedKey = ReadOctetString(reader);
             }
             else
             {
-                var both = choice.ReadSequence();
-                result = new PrivateKey(
-                    info.Oid,
-                    both.ReadOctetString(),
-                    both.ReadOctetString(),
-                    info.PublicKey
-                );
+                var both = reader.ReadSequence();
+                seed = ReadOctetString(both);
+                expandedKey = ReadOctetString(both);
                 both.ThrowIfNotEmpty();
             }
-            choice.ThrowIfNotEmpty();
-            return result;
+            reader.ThrowIfNotEmpty();
+            return (seed, expandedKey);
         }
         catch (AsnContentException e)
         {
             throw new CryptographicException(
-                "The private key is not a valid PKCS#8 ML-DSA or ML-KEM key.",
+                "The private key is not a valid ML-DSA or ML-KEM private key.",
                 e
             );
         }
     }
 
-    /// <summary>Writes a PKCS#8 PrivateKeyInfo whose privateKey OCTET STRING holds <paramref name="privateKey"/>.</summary>
+    /// <summary>
+    /// Writes a PKCS#8 key with .NET's <see cref="Pkcs8PrivateKeyInfo"/>. The caller zeroes
+    /// <paramref name="privateKey"/>.
+    /// </summary>
     public static bool TryWritePkcs8(
         string oid,
-        ReadOnlySpan<byte> privateKey,
+        ReadOnlyMemory<byte> privateKey,
         Span<byte> destination,
         out int bytesWritten
     )
     {
-        var writer = new AsnWriter(AsnEncodingRules.DER);
-        try
-        {
-            using (writer.PushSequence())
-            {
-                writer.WriteInteger(0);
-                using (writer.PushSequence())
-                {
-                    writer.WriteObjectIdentifier(oid);
-                }
-                writer.WriteOctetString(privateKey);
-            }
-            return writer.TryEncode(destination, out bytesWritten);
-        }
-        finally
-        {
-            // Reset zeroes the writer's buffer, which holds the private key.
-            writer.Reset();
-        }
+        var info = new Pkcs8PrivateKeyInfo(
+            new Oid(oid, null),
+            algorithmParameters: null,
+            privateKey,
+            skipCopies: true
+        );
+        return info.TryEncode(destination, out bytesWritten);
     }
 
-    /// <summary>Writes a PKCS#8 PrivateKeyInfo holding only the ML-DSA/ML-KEM seed.</summary>
+    /// <summary>Writes a PKCS#8 ML-DSA/ML-KEM key holding only the seed.</summary>
     public static bool TryWritePkcs8Seed(
         string oid,
         ReadOnlySpan<byte> seed,
@@ -266,17 +199,19 @@ internal static class KeyFormats
         out int bytesWritten
     )
     {
-        // seed [0] IMPLICIT OCTET STRING, at most 64 bytes, so a one-byte length.
-        Span<byte> choice = stackalloc byte[2 + seed.Length];
+        var writer = new AsnWriter(AsnEncodingRules.DER);
+        byte[]? choice = null;
         try
         {
-            choice[0] = 0x80;
-            choice[1] = (byte)seed.Length;
-            seed.CopyTo(choice[2..]);
+            writer.WriteOctetString(seed, new Asn1Tag(TagClass.ContextSpecific, 0));
+            choice = SecretArray.Allocate(writer.GetEncodedLength());
+            writer.Encode(choice);
             return TryWritePkcs8(oid, choice, destination, out bytesWritten);
         }
         finally
         {
+            // Reset zeroes the writer's buffer.
+            writer.Reset();
             CryptographicOperations.ZeroMemory(choice);
         }
     }
@@ -287,46 +222,60 @@ internal static class KeyFormats
     /// </summary>
     public static (string Label, byte[] Der) ReadPem(ReadOnlySpan<char> source)
     {
-        (string Label, byte[] Der)? found = null;
+        string? label = null;
+        ReadOnlySpan<char> base64 = default;
+        int length = 0;
         while (PemEncoding.TryFind(source, out PemFields fields))
         {
-            var label = source[fields.Label];
-            if (label.SequenceEqual("ENCRYPTED PRIVATE KEY"))
+            var found = source[fields.Label];
+            if (found.SequenceEqual("ENCRYPTED PRIVATE KEY"))
             {
                 throw new ArgumentException(
                     "Encrypted private keys are not supported on this platform.",
                     nameof(source)
                 );
             }
-            if (label.SequenceEqual(PublicKeyLabel) || label.SequenceEqual(PrivateKeyLabel))
+            if (found.SequenceEqual(PublicKeyLabel) || found.SequenceEqual(PrivateKeyLabel))
             {
-                if (found is not null)
+                if (label is not null)
                 {
                     throw new ArgumentException(
                         "The input contains multiple keys.",
                         nameof(source)
                     );
                 }
-                found = (
-                    label.ToString(),
-                    Convert.FromBase64String(source[fields.Base64Data].ToString())
-                );
+                label = found.ToString();
+                base64 = source[fields.Base64Data];
+                length = fields.DecodedDataLength;
             }
             source = source[fields.Location.End..];
         }
-        return found
-            ?? throw new ArgumentException(
-                "No PUBLIC KEY or PRIVATE KEY was found.",
-                nameof(source)
-            );
+        if (label is null)
+        {
+            throw new ArgumentException("No PUBLIC KEY or PRIVATE KEY was found.", nameof(source));
+        }
+        // The key may be private: decode it into a secret array, which the caller zeroes.
+        byte[] der = SecretArray.Allocate(length);
+        if (!Convert.TryFromBase64Chars(base64, der, out int written) || written != length)
+        {
+            throw new ArgumentException("The PEM data is not valid base64.", nameof(source));
+        }
+        return (label, der);
     }
 
-    private static string ReadAlgorithmIdentifier(AsnReader reader)
+    // DER octet strings are primitive, so the contents are a slice of the input rather than a copy.
+    private static ReadOnlyMemory<byte> ReadOctetString(AsnReader reader, Asn1Tag? tag = null) =>
+        reader.TryReadPrimitiveOctetString(out ReadOnlyMemory<byte> contents, tag)
+            ? contents
+            : throw new AsnContentException();
+
+    // RFC 9881, RFC 9935, and the Composite ML-DSA draft: the AlgorithmIdentifier's parameters MUST
+    // be absent.
+    private static void ThrowIfParameters(byte[]? parameters)
     {
-        var algorithm = reader.ReadSequence();
-        string oid = algorithm.ReadObjectIdentifier();
-        // RFC 9881 and RFC 9935: parameters MUST be absent.
-        algorithm.ThrowIfNotEmpty();
-        return oid;
+        if (parameters is { Length: > 0 })
+        {
+            throw new CryptographicException("The key's algorithm parameters must be absent.");
+        }
     }
 }
