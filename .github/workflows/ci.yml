@@ -27,10 +27,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Each runner has a different backend: CryptoKit on macOS 26, OpenSSL 3.5 on Ubuntu 26.04,
-        # and CNG on Windows Server 2025.
-        os: [macos-26, ubuntu-26.04, windows-2025]
+        # The tests skip whatever the platform lacks, so each runner states the backend it must
+        # have. BackendTests fails if the platform doesn't match.
+        include:
+          - os: macos-26
+            backend: cryptokit
+          - os: ubuntu-26.04 # OpenSSL 3.5
+            backend: bcl
+          - os: windows-2025 # CNG
+            backend: bcl
+          - os: ubuntu-24.04 # OpenSSL 3.0: no ML-DSA or ML-KEM anywhere
+            backend: none
     runs-on: ${{ matrix.os }}
+    env:
+      PQCPOLY_EXPECTED_BACKEND: ${{ matrix.backend }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
@@ -39,11 +49,6 @@ jobs:
 
       - name: Test
         run: dotnet test test/PqcPoly.Tests
-
-      # The tests skip parameter sets the platform lacks, so they pass even with no backend at all.
-      # The smoke program throws if ML-DSA or ML-KEM is unavailable.
-      - name: Check a backend is present
-        run: dotnet run --project test/AotSmoke
 
       - name: Native AOT smoke test
         if: runner.os == 'macOS'
