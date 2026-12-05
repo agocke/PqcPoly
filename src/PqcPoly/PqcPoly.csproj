@@ -4,8 +4,11 @@
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
 
-    <!-- Releases set the version from the release workflow's input. -->
-    <Version>0.1.0</Version>
+    <!--
+      Local and CI builds are 0.0.0-dev, which no release will ever be, so a locally built package
+      can't stand in for a real one in the NuGet cache. The release workflow sets the real version.
+    -->
+    <Version>0.0.0-dev</Version>
     <PackageId>PqcPoly</PackageId>
     <Authors>Andy Gocke</Authors>
     <Description>ML-DSA, ML-KEM, and Composite ML-DSA for .NET on every platform: System.Security.Cryptography's implementations where the OS supports them, and CryptoKit on macOS 26+ where .NET doesn't yet. Only the CNSA 2.0 parameter sets are supported.</Description>
