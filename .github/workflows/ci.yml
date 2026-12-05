@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet tool restore
+      - run: dotnet csharpier check .
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each runner has a different backend: CryptoKit on macOS 26, OpenSSL 3.5 on Ubuntu 26.04,
+        # and CNG on Windows Server 2025.
+        os: [macos-26, ubuntu-26.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Test
+        run: dotnet test test/PqcPoly.Tests
+
+      # The tests skip parameter sets the platform lacks, so they pass even with no backend at all.
+      # The smoke program throws if ML-DSA or ML-KEM is unavailable.
+      - name: Check a backend is present
+        run: dotnet run --project test/AotSmoke
+
+      - name: Native AOT smoke test
+        if: runner.os == 'macOS'
+        run: |
+          dotnet publish test/AotSmoke -r osx-arm64
+          artifacts/publish/AotSmoke/release_osx-arm64/AotSmoke
+
+      - name: Pack
+        if: runner.os == 'macOS'
+        run: dotnet pack src/PqcPoly
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: nupkg
+          path: artifacts/package/release/*.nupkg

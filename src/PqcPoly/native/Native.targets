@@ -1,0 +1,64 @@
+<Project>
+  <!--
+    Builds the CryptoKit shim (PqcPolyShim.swift) on macOS:
+      - a universal dylib, loaded at runtime by JIT apps (runtimes/osx/native in the package)
+      - a static library per architecture, linked into Native AOT apps (see buildTransitive/PqcPoly.targets)
+    Requires the macOS 26 SDK (Xcode 26). Consumers of the package don't need Swift or Xcode 26 for
+    JIT apps; Native AOT publishes link against the SDK's CryptoKit, so they need Xcode 26.
+  -->
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('OSX'))">
+    <PqcPolyShimSource>$(MSBuildThisFileDirectory)PqcPolyShim.swift</PqcPolyShimSource>
+    <PqcPolyNativeDir>$(ArtifactsPath)/native/</PqcPolyNativeDir>
+    <PqcPolyDylib>$(PqcPolyNativeDir)osx/libpqcpoly.dylib</PqcPolyDylib>
+    <_PqcPolySwiftc>xcrun swiftc -parse-as-library -emit-library -O -module-name PqcPolyShim -runtime-compatibility-version none</_PqcPolySwiftc>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(PqcPolyDylib)' != ''">
+    <_PqcPolyArch Include="arm64" Rid="osx-arm64" />
+    <_PqcPolyArch Include="x86_64" Rid="osx-x64" />
+
+    <!-- Copied next to the app for project references (tests); packed for package consumers. -->
+    <None
+      Include="$(PqcPolyDylib)"
+      Link="libpqcpoly.dylib"
+      Visible="false"
+      CopyToOutputDirectory="PreserveNewest"
+      Pack="true"
+      PackagePath="runtimes/osx/native/"
+    />
+    <None
+      Include="$(PqcPolyNativeDir)osx-arm64/libpqcpoly.a"
+      Visible="false"
+      Pack="true"
+      PackagePath="native/osx-arm64/"
+    />
+    <None
+      Include="$(PqcPolyNativeDir)osx-x64/libpqcpoly.a"
+      Visible="false"
+      Pack="true"
+      PackagePath="native/osx-x64/"
+    />
+  </ItemGroup>
+
+  <Target
+    Name="BuildPqcPolyShim"
+    BeforeTargets="BeforeBuild"
+    Condition="'$(PqcPolyDylib)' != ''"
+    Inputs="$(PqcPolyShimSource);$(MSBuildThisFileFullPath)"
+    Outputs="$(PqcPolyDylib);@(_PqcPolyArch->'$(PqcPolyNativeDir)%(Rid)/libpqcpoly.a')"
+  >
+    <MakeDir Directories="$(PqcPolyNativeDir)osx;@(_PqcPolyArch->'$(PqcPolyNativeDir)%(Rid)')" />
+    <Exec Command="$(_PqcPolySwiftc) -target %(_PqcPolyArch.Identity)-apple-macos12.0 &quot;$(PqcPolyShimSource)&quot; -o &quot;$(PqcPolyNativeDir)%(_PqcPolyArch.Rid)/libpqcpoly.dylib&quot;" />
+    <Exec Command="$(_PqcPolySwiftc) -static -target %(_PqcPolyArch.Identity)-apple-macos12.0 &quot;$(PqcPolyShimSource)&quot; -o &quot;$(PqcPolyNativeDir)%(_PqcPolyArch.Rid)/libpqcpoly.a&quot;" />
+    <Exec Command="lipo -create @(_PqcPolyArch->'&quot;$(PqcPolyNativeDir)%(Rid)/libpqcpoly.dylib&quot;', ' ') -output &quot;$(PqcPolyDylib)&quot;" />
+  </Target>
+
+  <!-- A package built elsewhere would silently lack the macOS native libraries. -->
+  <Target
+    Name="RequireMacOSForPack"
+    BeforeTargets="GenerateNuspec"
+    Condition="!$([MSBuild]::IsOSPlatform('OSX'))"
+  >
+    <Error Text="PqcPoly must be packed on macOS so the package includes the CryptoKit shim." />
+  </Target>
+</Project>

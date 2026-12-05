@@ -1,0 +1,49 @@
+<Project>
+  <!--
+    Native AOT on macOS: link the CryptoKit shim statically so the app stays a single file.
+    PqcPolyStaticLibDir defaults to the package's native/ folder; this repo overrides it to use
+    freshly built libraries.
+  -->
+  <PropertyGroup Condition="'$(PublishAot)' == 'true' and $(RuntimeIdentifier.StartsWith('osx-'))">
+    <PqcPolyStaticLibDir Condition="'$(PqcPolyStaticLibDir)' == ''"
+      >$(MSBuildThisFileDirectory)../native/</PqcPolyStaticLibDir>
+    <_PqcPolyStaticLib>$(PqcPolyStaticLibDir)$(RuntimeIdentifier)/libpqcpoly.a</_PqcPolyStaticLib>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(_PqcPolyStaticLib)' != ''">
+    <DirectPInvoke Include="libpqcpoly" />
+    <NativeLibrary Include="$(_PqcPolyStaticLib)" />
+  </ItemGroup>
+
+  <Target
+    Name="_PqcPolyAddSwiftLinkerArgs"
+    BeforeTargets="LinkNative"
+    Condition="'$(_PqcPolyStaticLib)' != ''"
+  >
+    <Error
+      Condition="!Exists('$(_PqcPolyStaticLib)')"
+      Text="PqcPoly has no static library for $(RuntimeIdentifier) at $(_PqcPolyStaticLib)."
+    />
+    <!-- The shim autolinks the OS's Swift runtime libraries; their link stubs live in the SDK. -->
+    <Exec Command="xcrun --show-sdk-path" ConsoleToMSBuild="true" StandardOutputImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_PqcPolySdkPath" />
+    </Exec>
+    <ItemGroup>
+      <LinkerArg Include="-L$(_PqcPolySdkPath)/usr/lib/swift" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The shim is linked in, so don't publish the dylib next to the binary. -->
+  <Target
+    Name="_PqcPolyRemoveDylibFromPublish"
+    AfterTargets="ComputeResolvedFilesToPublishList"
+    Condition="'$(_PqcPolyStaticLib)' != ''"
+  >
+    <ItemGroup>
+      <ResolvedFileToPublish
+        Remove="@(ResolvedFileToPublish)"
+        Condition="'%(Filename)%(Extension)' == 'libpqcpoly.dylib'"
+      />
+    </ItemGroup>
+  </Target>
+</Project>

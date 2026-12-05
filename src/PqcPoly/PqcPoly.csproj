@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+
+    <Version>0.1.0</Version>
+    <PackageId>PqcPoly</PackageId>
+    <Description>ML-DSA and ML-KEM for .NET on every platform: System.Security.Cryptography.MLDsa and MLKem where the OS supports them, and CryptoKit on macOS 26+ where .NET doesn't yet.</Description>
+    <PackageTags>pqc;post-quantum;ml-dsa;ml-kem;fips-203;fips-204;cryptokit</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="PqcPoly.Tests" />
+    <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
+    <None Include="buildTransitive/PqcPoly.targets" Pack="true" PackagePath="buildTransitive/" />
+  </ItemGroup>
+
+  <Import Project="native/Native.targets" />
+</Project>

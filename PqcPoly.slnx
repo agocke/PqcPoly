@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PqcPoly/PqcPoly.csproj" />
+  </Folder>
+  <Folder Name="/test/">
+    <Project Path="test/AotSmoke/AotSmoke.csproj" />
+    <Project Path="test/PqcPoly.Tests/PqcPoly.Tests.csproj" />
+  </Folder>
+</Solution>

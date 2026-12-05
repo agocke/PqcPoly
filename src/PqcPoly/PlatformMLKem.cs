@@ -1,0 +1,106 @@
+using System.Security.Cryptography;
+
+namespace PqcPoly;
+
+/// <summary>
+/// Creates <see cref="MLKem"/> keys on any platform that has ML-KEM. Where .NET supports ML-KEM
+/// (<see cref="MLKem.IsSupported"/>), each method calls the matching static method on
+/// <see cref="MLKem"/>. Otherwise, on macOS 26 or later, it returns an <see cref="MLKem"/> backed by
+/// CryptoKit, which supports ML-KEM-768 and ML-KEM-1024.
+/// </summary>
+/// <remarks>
+/// The returned keys are ordinary <see cref="MLKem"/> instances: encapsulate, decapsulate, and
+/// export through the <see cref="MLKem"/> API. CryptoKit-backed keys don't support the expanded
+/// decapsulation key format.
+/// </remarks>
+public static class PlatformMLKem
+{
+    /// <summary>Whether ML-KEM is available on this platform.</summary>
+    public static bool IsSupported => MLKem.IsSupported || CryptoKit.IsSupported;
+
+    /// <summary>Whether this platform supports the given ML-KEM parameter set.</summary>
+    public static bool IsAlgorithmSupported(MLKemAlgorithm algorithm) =>
+        MLKem.IsSupported || (CryptoKit.IsSupported && CryptoKitMLKem.Supports(algorithm));
+
+    /// <inheritdoc cref="MLKem.GenerateKey(MLKemAlgorithm)"/>
+    public static MLKem GenerateKey(MLKemAlgorithm algorithm) =>
+        MLKem.IsSupported ? MLKem.GenerateKey(algorithm) : CryptoKitMLKem.Generate(algorithm);
+
+    /// <inheritdoc cref="MLKem.ImportEncapsulationKey(MLKemAlgorithm, ReadOnlySpan{byte})"/>
+    public static MLKem ImportEncapsulationKey(
+        MLKemAlgorithm algorithm,
+        ReadOnlySpan<byte> source
+    ) =>
+        MLKem.IsSupported
+            ? MLKem.ImportEncapsulationKey(algorithm, source)
+            : CryptoKitMLKem.FromPublicKey(algorithm, source);
+
+    /// <inheritdoc cref="MLKem.ImportPrivateSeed(MLKemAlgorithm, ReadOnlySpan{byte})"/>
+    public static MLKem ImportPrivateSeed(MLKemAlgorithm algorithm, ReadOnlySpan<byte> source) =>
+        MLKem.IsSupported
+            ? MLKem.ImportPrivateSeed(algorithm, source)
+            : CryptoKitMLKem.FromSeed(algorithm, source);
+
+    /// <inheritdoc cref="MLKem.ImportDecapsulationKey(MLKemAlgorithm, ReadOnlySpan{byte})"/>
+    /// <exception cref="PlatformNotSupportedException">The key would be backed by CryptoKit, which can't import expanded decapsulation keys.</exception>
+    public static MLKem ImportDecapsulationKey(MLKemAlgorithm algorithm, ReadOnlySpan<byte> source)
+    {
+        if (MLKem.IsSupported)
+        {
+            return MLKem.ImportDecapsulationKey(algorithm, source);
+        }
+        CryptoKit.ThrowIfUnsupported();
+        throw new PlatformNotSupportedException(
+            "CryptoKit can't import expanded ML-KEM decapsulation keys. Import the seed instead."
+        );
+    }
+
+    /// <inheritdoc cref="MLKem.ImportSubjectPublicKeyInfo(ReadOnlySpan{byte})"/>
+    public static MLKem ImportSubjectPublicKeyInfo(ReadOnlySpan<byte> source)
+    {
+        if (MLKem.IsSupported)
+        {
+            return MLKem.ImportSubjectPublicKeyInfo(source);
+        }
+        var (oid, publicKey) = KeyFormats.ReadSubjectPublicKeyInfo(source);
+        var algorithm = KeyFormats.MLKemAlgorithmFromOid(oid);
+        if (publicKey.Length != algorithm.EncapsulationKeySizeInBytes)
+        {
+            throw new CryptographicException("The public key has the wrong length.");
+        }
+        return CryptoKitMLKem.FromPublicKey(algorithm, publicKey);
+    }
+
+    /// <inheritdoc cref="MLKem.ImportPkcs8PrivateKey(ReadOnlySpan{byte})"/>
+    /// <remarks>CryptoKit-backed keys require the private key to include the seed.</remarks>
+    public static MLKem ImportPkcs8PrivateKey(ReadOnlySpan<byte> source)
+    {
+        if (MLKem.IsSupported)
+        {
+            return MLKem.ImportPkcs8PrivateKey(source);
+        }
+        using var key = KeyFormats.ReadPkcs8(source);
+        return CryptoKitMLKem.FromPkcs8(key);
+    }
+
+    /// <inheritdoc cref="MLKem.ImportFromPem(ReadOnlySpan{char})"/>
+    /// <remarks>Encrypted private keys are only supported where .NET supports ML-KEM.</remarks>
+    public static MLKem ImportFromPem(ReadOnlySpan<char> source)
+    {
+        if (MLKem.IsSupported)
+        {
+            return MLKem.ImportFromPem(source);
+        }
+        var (label, der) = KeyFormats.ReadPem(source);
+        try
+        {
+            return label == KeyFormats.PublicKeyLabel
+                ? ImportSubjectPublicKeyInfo(der)
+                : ImportPkcs8PrivateKey(der);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(der);
+        }
+    }
+}

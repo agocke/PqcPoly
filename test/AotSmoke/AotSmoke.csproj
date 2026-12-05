@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Publishes PqcPoly in a Native AOT app, using the package's buildTransitive targets with the
+    static libraries built in this repo. Run: dotnet publish test/AotSmoke -r osx-arm64
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <IsPackable>false</IsPackable>
+    <PqcPolyStaticLibDir>$(ArtifactsPath)/native/</PqcPolyStaticLibDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/PqcPoly/PqcPoly.csproj" />
+  </ItemGroup>
+
+  <Import Project="../../src/PqcPoly/buildTransitive/PqcPoly.targets" />
+</Project>
