@@ -2,6 +2,10 @@
 
 polyfill for platform Post Quantum Cryptography in .net 10-11. Notably, MacOS ships with platform support for PQC but .net 10-11 don't support it. This package P/Invokes into cryptokit to enable PQC on MacOS 26+. 
 
+```sh
+dotnet add package PqcPoly
+```
+
 ```csharp
 using System.Security.Cryptography;
 using PqcPoly;
@@ -79,3 +83,7 @@ JIT apps load it as `libpqcpoly.dylib` from the package's `runtimes/osx/native`.
 publishes for `osx-arm64` or `osx-x64` link a static build of it instead, so the app stays a
 single file. That happens automatically through the package's `buildTransitive` targets, but it
 needs Xcode 26 (the macOS 26 SDK) on the machine doing the publish.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
