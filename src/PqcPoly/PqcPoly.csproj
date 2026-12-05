@@ -4,11 +4,22 @@
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
 
-    <Version>0.1.0</Version>
+    <!--
+      Local and CI builds are 0.0.0-dev, which no release will ever be, so a locally built package
+      can't stand in for a real one in the NuGet cache. The release workflow sets the real version.
+    -->
+    <Version>0.0.0-dev</Version>
     <PackageId>PqcPoly</PackageId>
-    <Description>ML-DSA and ML-KEM for .NET on every platform: System.Security.Cryptography.MLDsa and MLKem where the OS supports them, and CryptoKit on macOS 26+ where .NET doesn't yet.</Description>
-    <PackageTags>pqc;post-quantum;ml-dsa;ml-kem;fips-203;fips-204;cryptokit</PackageTags>
+    <Authors>Andy Gocke</Authors>
+    <Description>ML-DSA, ML-KEM, and Composite ML-DSA for .NET on every platform: System.Security.Cryptography's implementations where the OS supports them, and CryptoKit on macOS 26+ where .NET doesn't yet. Only the CNSA 2.0 parameter sets are supported.</Description>
+    <PackageTags>pqc;post-quantum;ml-dsa;ml-kem;composite;fips-203;fips-204;cnsa;cryptokit</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/agocke/PqcPoly</PackageProjectUrl>
+    <!-- The repository URL and commit go in the package, and Source Link maps the PDB to them. -->
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
 
   <ItemGroup>

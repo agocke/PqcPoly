@@ -37,12 +37,24 @@ public sealed class PolicyTests
             CompositeMLDsaAlgorithm.MLDsa87WithECDsaP384,
             CompositeMLDsaAlgorithm.MLDsa87WithECDsaP521,
         };
+        // On .NET 11, .NET uses Windows' CNG for Composite ML-DSA on Windows, and CNG doesn't
+        // support ML-DSA-87 with P-521: there it's unsupported, as it is in .NET.
+        bool cng = OperatingSystem.IsWindows() && Environment.Version.Major >= 11;
         foreach (var algorithm in AllCompositeAlgorithms())
         {
+            bool expected =
+                allowed.Contains(algorithm)
+                && PlatformCompositeMLDsa.IsSupported
+                && !(cng && algorithm == CompositeMLDsaAlgorithm.MLDsa87WithECDsaP521);
             Assert.True(
-                PlatformCompositeMLDsa.IsAlgorithmSupported(algorithm)
-                    == (allowed.Contains(algorithm) && PlatformCompositeMLDsa.IsSupported),
+                PlatformCompositeMLDsa.IsAlgorithmSupported(algorithm) == expected,
                 algorithm.Name
+            );
+        }
+        if (cng && PlatformCompositeMLDsa.IsSupported)
+        {
+            Assert.Throws<PlatformNotSupportedException>(() =>
+                PlatformCompositeMLDsa.GenerateKey(CompositeMLDsaAlgorithm.MLDsa87WithECDsaP521)
             );
         }
     }
