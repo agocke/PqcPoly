@@ -11,9 +11,9 @@ internal sealed class CryptoKitMLKem : MLKem
 {
     private readonly int _alg;
     private readonly byte[] _publicKey;
-    private readonly byte[]? _seed; // A SecretArray, zeroed by Dispose.
+    private readonly SecretBuffer? _seed;
 
-    private CryptoKitMLKem(MLKemAlgorithm algorithm, byte[] publicKey, byte[]? seed)
+    private CryptoKitMLKem(MLKemAlgorithm algorithm, byte[] publicKey, SecretBuffer? seed)
         : base(algorithm)
     {
         _alg = AlgorithmId(algorithm);
@@ -24,10 +24,10 @@ internal sealed class CryptoKitMLKem : MLKem
     public static CryptoKitMLKem Generate(MLKemAlgorithm algorithm)
     {
         int alg = AlgorithmId(algorithm);
-        var seed = SecretArray.Allocate(algorithm.PrivateSeedSizeInBytes);
+        var seed = new SecretBuffer(algorithm.PrivateSeedSizeInBytes);
         var publicKey = new byte[algorithm.EncapsulationKeySizeInBytes];
         CryptoKit.Check(
-            CryptoKit.MLKemGenerate(alg, seed, seed.Length, publicKey, publicKey.Length)
+            CryptoKit.MLKemGenerate(alg, seed.Span, seed.Span.Length, publicKey, publicKey.Length)
         );
         return new CryptoKitMLKem(algorithm, publicKey, seed);
     }
@@ -40,7 +40,7 @@ internal sealed class CryptoKitMLKem : MLKem
         CryptoKit.Check(
             CryptoKit.MLKemPublicKey(alg, seed, seed.Length, publicKey, publicKey.Length)
         );
-        return new CryptoKitMLKem(algorithm, publicKey, SecretArray.Copy(seed));
+        return new CryptoKitMLKem(algorithm, publicKey, SecretBuffer.Copy(seed));
     }
 
     /// <summary>
@@ -176,13 +176,15 @@ internal sealed class CryptoKitMLKem : MLKem
     {
         if (disposing)
         {
-            CryptographicOperations.ZeroMemory(_seed);
+            _seed?.Dispose();
         }
         base.Dispose(disposing);
     }
 
-    private byte[] RequireSeed() =>
-        _seed ?? throw new CryptographicException("The key has no private key.");
+    private ReadOnlySpan<byte> RequireSeed() =>
+        _seed is { } seed
+            ? seed.Span
+            : throw new CryptographicException("The key has no private key.");
 
     private static int AlgorithmId(MLKemAlgorithm algorithm)
     {

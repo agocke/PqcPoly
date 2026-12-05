@@ -11,9 +11,9 @@ internal sealed class CryptoKitMLDsa : MLDsa
 {
     private readonly int _alg;
     private readonly byte[] _publicKey;
-    private readonly byte[]? _seed; // A SecretArray, zeroed by Dispose.
+    private readonly SecretBuffer? _seed;
 
-    private CryptoKitMLDsa(MLDsaAlgorithm algorithm, byte[] publicKey, byte[]? seed)
+    private CryptoKitMLDsa(MLDsaAlgorithm algorithm, byte[] publicKey, SecretBuffer? seed)
         : base(algorithm)
     {
         _alg = AlgorithmId(algorithm);
@@ -24,10 +24,10 @@ internal sealed class CryptoKitMLDsa : MLDsa
     public static CryptoKitMLDsa Generate(MLDsaAlgorithm algorithm)
     {
         int alg = AlgorithmId(algorithm);
-        var seed = SecretArray.Allocate(algorithm.PrivateSeedSizeInBytes);
+        var seed = new SecretBuffer(algorithm.PrivateSeedSizeInBytes);
         var publicKey = new byte[algorithm.PublicKeySizeInBytes];
         CryptoKit.Check(
-            CryptoKit.MLDsaGenerate(alg, seed, seed.Length, publicKey, publicKey.Length)
+            CryptoKit.MLDsaGenerate(alg, seed.Span, seed.Span.Length, publicKey, publicKey.Length)
         );
         return new CryptoKitMLDsa(algorithm, publicKey, seed);
     }
@@ -40,7 +40,7 @@ internal sealed class CryptoKitMLDsa : MLDsa
         CryptoKit.Check(
             CryptoKit.MLDsaPublicKey(alg, seed, seed.Length, publicKey, publicKey.Length)
         );
-        return new CryptoKitMLDsa(algorithm, publicKey, SecretArray.Copy(seed));
+        return new CryptoKitMLDsa(algorithm, publicKey, SecretBuffer.Copy(seed));
     }
 
     public static CryptoKitMLDsa FromPublicKey(
@@ -180,13 +180,15 @@ internal sealed class CryptoKitMLDsa : MLDsa
     {
         if (disposing)
         {
-            CryptographicOperations.ZeroMemory(_seed);
+            _seed?.Dispose();
         }
         base.Dispose(disposing);
     }
 
-    private byte[] RequireSeed() =>
-        _seed ?? throw new CryptographicException("The key has no private key.");
+    private ReadOnlySpan<byte> RequireSeed() =>
+        _seed is { } seed
+            ? seed.Span
+            : throw new CryptographicException("The key has no private key.");
 
     private static int AlgorithmId(MLDsaAlgorithm algorithm)
     {

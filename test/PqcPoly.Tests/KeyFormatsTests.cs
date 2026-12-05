@@ -177,6 +177,6 @@ public sealed class KeyFormatsTests
             + PemEncoding.WriteString("PRIVATE KEY", der);
         var (label, decoded) = KeyFormats.ReadPem(pem);
         Assert.Equal("PRIVATE KEY", label);
-        Assert.Equal(der, decoded);
+        Assert.Equal(der, decoded.Span.ToArray());
     }
 }

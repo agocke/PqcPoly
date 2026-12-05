@@ -110,15 +110,11 @@ public static class PlatformCompositeMLDsa
         }
         ThrowIfUnsupported();
         var (label, der) = KeyFormats.ReadPem(source);
-        try
+        using (der)
         {
             return label == KeyFormats.PublicKeyLabel
-                ? ManagedCompositeMLDsa.FromSubjectPublicKeyInfo(der)
-                : ManagedCompositeMLDsa.FromPkcs8(der);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(der);
+                ? ManagedCompositeMLDsa.FromSubjectPublicKeyInfo(der.Span)
+                : ManagedCompositeMLDsa.FromPkcs8(der.Span);
         }
     }
 

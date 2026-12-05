@@ -262,21 +262,14 @@ internal sealed class ManagedCompositeMLDsa : CompositeMLDsa
         out int bytesWritten
     )
     {
-        byte[] privateKey = SecretArray.Allocate(MaxPrivateKeySize);
-        try
-        {
-            int size = ExportCompositeMLDsaPrivateKeyCore(privateKey);
-            return KeyFormats.TryWritePkcs8(
-                _p.Oid,
-                privateKey.AsMemory(0, size),
-                destination,
-                out bytesWritten
-            );
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(privateKey);
-        }
+        using var privateKey = new SecretBuffer(MaxPrivateKeySize);
+        int size = ExportCompositeMLDsaPrivateKeyCore(privateKey.Span);
+        return KeyFormats.TryWritePkcs8(
+            _p.Oid,
+            privateKey.Memory[..size],
+            destination,
+            out bytesWritten
+        );
     }
 
     // The seed plus an ECPrivateKey: under 128 bytes for P-521, the largest curve.

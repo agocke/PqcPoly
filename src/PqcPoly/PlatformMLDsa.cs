@@ -120,15 +120,11 @@ public static class PlatformMLDsa
         }
         CryptoKit.ThrowIfUnsupported();
         var (label, der) = KeyFormats.ReadPem(source);
-        try
+        using (der)
         {
             return label == KeyFormats.PublicKeyLabel
-                ? ImportSubjectPublicKeyInfo(der)
-                : ImportPkcs8PrivateKey(der);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(der);
+                ? ImportSubjectPublicKeyInfo(der.Span)
+                : ImportPkcs8PrivateKey(der.Span);
         }
     }
 }

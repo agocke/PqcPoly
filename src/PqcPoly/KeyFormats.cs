@@ -96,23 +96,27 @@ internal static class KeyFormats
     /// A PKCS#8 key decoded by .NET's <see cref="Pkcs8PrivateKeyInfo"/>. PrivateKey is a slice of a
     /// pinned copy of the encoded key, which Dispose zeroes.
     /// </summary>
-    public sealed class Pkcs8Key(byte[] encoded, string oid, ReadOnlyMemory<byte> privateKey)
+    public sealed class Pkcs8Key(SecretBuffer encoded, string oid, ReadOnlyMemory<byte> privateKey)
         : IDisposable
     {
         public string Oid { get; } = oid;
         public ReadOnlyMemory<byte> PrivateKey { get; } = privateKey;
 
-        public void Dispose() => CryptographicOperations.ZeroMemory(encoded);
+        public void Dispose() => encoded.Dispose();
     }
 
     public static Pkcs8Key ReadPkcs8(ReadOnlySpan<byte> source)
     {
-        byte[] encoded = SecretArray.Copy(source);
+        var encoded = SecretBuffer.Copy(source);
         try
         {
             // skipCopy: PrivateKeyBytes is a slice of encoded, so the key isn't copied again.
-            var info = Pkcs8PrivateKeyInfo.Decode(encoded, out int bytesRead, skipCopy: true);
-            if (bytesRead != encoded.Length)
+            var info = Pkcs8PrivateKeyInfo.Decode(
+                encoded.Memory,
+                out int bytesRead,
+                skipCopy: true
+            );
+            if (bytesRead != source.Length)
             {
                 throw new CryptographicException("Unexpected data follows the PKCS#8 key.");
             }
@@ -121,7 +125,7 @@ internal static class KeyFormats
         }
         catch
         {
-            CryptographicOperations.ZeroMemory(encoded);
+            encoded.Dispose();
             throw;
         }
     }
@@ -200,19 +204,17 @@ internal static class KeyFormats
     )
     {
         var writer = new AsnWriter(AsnEncodingRules.DER);
-        byte[]? choice = null;
         try
         {
             writer.WriteOctetString(seed, new Asn1Tag(TagClass.ContextSpecific, 0));
-            choice = SecretArray.Allocate(writer.GetEncodedLength());
-            writer.Encode(choice);
-            return TryWritePkcs8(oid, choice, destination, out bytesWritten);
+            using var choice = new SecretBuffer(writer.GetEncodedLength());
+            writer.Encode(choice.Span);
+            return TryWritePkcs8(oid, choice.Memory, destination, out bytesWritten);
         }
         finally
         {
             // Reset zeroes the writer's buffer.
             writer.Reset();
-            CryptographicOperations.ZeroMemory(choice);
         }
     }
 
@@ -220,7 +222,7 @@ internal static class KeyFormats
     /// Finds the single PUBLIC KEY or PRIVATE KEY in PEM text, ignoring other labels, as the BCL's
     /// ImportFromPem does.
     /// </summary>
-    public static (string Label, byte[] Der) ReadPem(ReadOnlySpan<char> source)
+    public static (string Label, SecretBuffer Der) ReadPem(ReadOnlySpan<char> source)
     {
         string? label = null;
         ReadOnlySpan<char> base64 = default;
@@ -254,10 +256,11 @@ internal static class KeyFormats
         {
             throw new ArgumentException("No PUBLIC KEY or PRIVATE KEY was found.", nameof(source));
         }
-        // The key may be private: decode it into a secret array, which the caller zeroes.
-        byte[] der = SecretArray.Allocate(length);
-        if (!Convert.TryFromBase64Chars(base64, der, out int written) || written != length)
+        // The key may be private: decode it into a secret buffer, which the caller disposes.
+        var der = new SecretBuffer(length);
+        if (!Convert.TryFromBase64Chars(base64, der.Span, out int written) || written != length)
         {
+            der.Dispose();
             throw new ArgumentException("The PEM data is not valid base64.", nameof(source));
         }
         return (label, der);
