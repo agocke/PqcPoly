@@ -1,12 +1,6 @@
 # PqcPoly
 
-ML-DSA (FIPS 204) and ML-KEM (FIPS 203) for .NET 10 on every platform that has them.
-
-.NET 10 ships `System.Security.Cryptography.MLDsa` and `MLKem`, but only on Windows (CNG) and
-Linux (OpenSSL 3.5+). On macOS, `MLDsa.IsSupported` and `MLKem.IsSupported` are false, even though
-CryptoKit has had both since macOS 26. PqcPoly fills that gap: where .NET supports the algorithm
-it passes straight through to the BCL. On macOS 26+ it returns an `MLDsa` or `MLKem` subclass
-backed by CryptoKit.
+polyfill for platform Post Quantum Cryptography in .net 10-11. Notably, MacOS ships with platform support for PQC but .net 10-11 don't support it. This package P/Invokes into cryptokit to enable PQC on MacOS 26+. 
 
 ```csharp
 using System.Security.Cryptography;
@@ -60,29 +54,4 @@ On macOS, the CryptoKit calls go through a small Swift shim (`src/PqcPoly/native
 JIT apps load it as `libpqcpoly.dylib` from the package's `runtimes/osx/native`. Native AOT
 publishes for `osx-arm64` or `osx-x64` link a static build of it instead, so the app stays a
 single file. That happens automatically through the package's `buildTransitive` targets, but it
-needs Xcode 26 (the macOS 26 SDK) on the machine doing the publish. Apps built this way still
-launch on older macOS, where `IsSupported` is false, because the CryptoKit symbols are weak
-imports.
-
-## Validation
-
-The tests in `test/PqcPoly.Tests` run against whichever backend the platform uses:
-
-- NIST ACVP vectors: ML-DSA keyGen and sigVer (external interface, pure); ML-KEM keyGen,
-  encapsulation key check, and decapsulation (BCL only, since the vectors use expanded keys).
-- Differential tests against BouncyCastle: signatures, shared secrets, and implicit-rejection
-  secrets agree in both directions, and keys round-trip through each other's PKCS#8 and SPKI.
-- A known-answer test against an OpenSSL ML-DSA-87 key and signature.
-
-BouncyCastle is a test dependency only.
-
-## Building
-
-```sh
-dotnet test test/PqcPoly.Tests
-dotnet publish test/AotSmoke -r osx-arm64 && artifacts/publish/AotSmoke/release_osx-arm64/AotSmoke
-dotnet pack src/PqcPoly
-```
-
-Building on macOS needs Xcode 26 to compile the Swift shim. Packing must happen on macOS so the
-package includes the native libraries.
+needs Xcode 26 (the macOS 26 SDK) on the machine doing the publish.
