@@ -26,6 +26,11 @@ using CompositeMLDsa hybrid = PlatformCompositeMLDsa.GenerateKey(CompositeMLDsaA
 `PlatformMLDsa`, `PlatformMLKem`, and `PlatformCompositeMLDsa` mirror the static factory methods on
 `MLDsa`, `MLKem`, and `CompositeMLDsa`. Everything else goes through the regular .NET API.
 
+PqcPoly targets .NET 10 and 11, and matches each one's experimental (`SYSLIB5006`) markings. On
+.NET 10 the PKCS#8, SubjectPublicKeyInfo, and PEM imports are experimental, as they are on `MLDsa`
+and `MLKem`; on .NET 11 they're stable. `PlatformCompositeMLDsa` is experimental on both, like
+`CompositeMLDsa`.
+
 ## Supported algorithms
 
 PqcPoly supports only the algorithms that NSA advisory PP-26-4956 (December 2026) doesn't flag:

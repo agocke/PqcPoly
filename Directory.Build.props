@@ -1,10 +1,13 @@
 <Project>
   <PropertyGroup>
     <ArtifactsPath>$(MSBuildThisFileDirectory)artifacts</ArtifactsPath>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <!-- The PKCS#8/SPKI members of MLDsa and MLKem are [Experimental] in .NET 10. -->
+    <!--
+      The PKCS#8/SPKI members of MLDsa and MLKem are [Experimental] in .NET 10, and CompositeMLDsa
+      is in .NET 10 and 11.
+    -->
     <NoWarn>$(NoWarn);SYSLIB5006</NoWarn>
     <!-- Deterministic paths in CI builds, so packages don't embed the runner's directories. -->
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'"

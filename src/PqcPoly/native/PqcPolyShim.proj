@@ -1,0 +1,28 @@
+<Project DefaultTargets="Build">
+  <!--
+    Builds the CryptoKit shim (PqcPolyShim.swift). It's a project of its own so it builds once:
+    PqcPoly builds for several target frameworks at once, and each asks for it (see Native.targets).
+    Requires the macOS 26 SDK (Xcode 26).
+  -->
+  <PropertyGroup>
+    <ShimSource>$(MSBuildThisFileDirectory)PqcPolyShim.swift</ShimSource>
+    <Swiftc>xcrun swiftc -parse-as-library -emit-library -O -module-name PqcPolyShim -runtime-compatibility-version none</Swiftc>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Arch Include="arm64" Rid="osx-arm64" />
+    <Arch Include="x86_64" Rid="osx-x64" />
+  </ItemGroup>
+
+  <Target
+    Name="Build"
+    Inputs="$(ShimSource);$(MSBuildThisFileFullPath)"
+    Outputs="$(NativeDir)osx/libpqcpoly.dylib;@(Arch->'$(NativeDir)%(Rid)/libpqcpoly.a')"
+  >
+    <Error Condition="'$(NativeDir)' == ''" Text="Set NativeDir to the output directory." />
+    <MakeDir Directories="$(NativeDir)osx;@(Arch->'$(NativeDir)%(Rid)')" />
+    <Exec Command="$(Swiftc) -target %(Arch.Identity)-apple-macos12.0 &quot;$(ShimSource)&quot; -o &quot;$(NativeDir)%(Arch.Rid)/libpqcpoly.dylib&quot;" />
+    <Exec Command="$(Swiftc) -static -target %(Arch.Identity)-apple-macos12.0 &quot;$(ShimSource)&quot; -o &quot;$(NativeDir)%(Arch.Rid)/libpqcpoly.a&quot;" />
+    <Exec Command="lipo -create @(Arch->'&quot;$(NativeDir)%(Rid)/libpqcpoly.dylib&quot;', ' ') -output &quot;$(NativeDir)osx/libpqcpoly.dylib&quot;" />
+  </Target>
+</Project>

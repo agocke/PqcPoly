@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 
 namespace PqcPoly;
@@ -78,6 +79,10 @@ public static class PlatformMLKem
     }
 
     /// <inheritdoc cref="MLKem.ImportSubjectPublicKeyInfo(ReadOnlySpan{byte})"/>
+#if !NET11_0_OR_GREATER
+    // Experimental in .NET 10, like the MLKem method it mirrors; stable from .NET 11.
+    [Experimental("SYSLIB5006", UrlFormat = "https://aka.ms/dotnet-warnings/{0}")]
+#endif
     public static MLKem ImportSubjectPublicKeyInfo(ReadOnlySpan<byte> source)
     {
         if (MLKem.IsSupported)
@@ -97,6 +102,10 @@ public static class PlatformMLKem
 
     /// <inheritdoc cref="MLKem.ImportPkcs8PrivateKey(ReadOnlySpan{byte})"/>
     /// <remarks>CryptoKit-backed keys require the private key to include the seed.</remarks>
+#if !NET11_0_OR_GREATER
+    // Experimental in .NET 10, like the MLKem method it mirrors; stable from .NET 11.
+    [Experimental("SYSLIB5006", UrlFormat = "https://aka.ms/dotnet-warnings/{0}")]
+#endif
     public static MLKem ImportPkcs8PrivateKey(ReadOnlySpan<byte> source)
     {
         if (MLKem.IsSupported)
@@ -112,6 +121,10 @@ public static class PlatformMLKem
 
     /// <inheritdoc cref="MLKem.ImportFromPem(ReadOnlySpan{char})"/>
     /// <remarks>Encrypted private keys are only supported where .NET supports ML-KEM.</remarks>
+#if !NET11_0_OR_GREATER
+    // Experimental in .NET 10, like the MLKem method it mirrors; stable from .NET 11.
+    [Experimental("SYSLIB5006", UrlFormat = "https://aka.ms/dotnet-warnings/{0}")]
+#endif
     public static MLKem ImportFromPem(ReadOnlySpan<char> source)
     {
         if (MLKem.IsSupported)
